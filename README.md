@@ -53,6 +53,8 @@ Standalone TypeScript SDK for multi-profile Chromium orchestration, local HTTP/S
 pnpm add browserdeck
 # Or with npm:
 npm install browserdeck
+# Or install directly from GitHub:
+pnpm add github:Thanhh2615/browserdeck
 ```
 
 Install optional peer dependencies only for the subpaths you use:
@@ -235,11 +237,17 @@ await profileStore.close()
 
 ## Documentation
 
-Browse the guides under [docs/README.md](./docs/README.md):
+Browse the full documentation hub under [docs/README.md](./docs/README.md):
 
-- [Getting Started](./docs/getting-started.md) - Step-by-step setup for launching profiles, configuring tunnels, and adding optional subpaths.
-- [Architecture](./docs/architecture.md) - Design rationale for the 5-subpath isolation boundary, 10-stage launch pipeline, and security invariants.
-- [API Reference](./docs/api-reference.md) - Complete reference for all 5 subpaths, contracts, error codes, and lifecycle methods.
+| Section | Guide | Covers |
+| --- | --- | --- |
+| **Tutorial** | [Getting Started](./docs/getting-started.md) | Install, configure `BrowserDeck`, launch profiles, wire optional subpaths, and test offline with fake adapters |
+| **Guide** | [Proxies, Layout & Lifecycle](./docs/proxies-layout-and-lifecycle.md) | Proxy parsing/redaction, HTTP/SOCKS5 loopback tunnels, exit-IP SSRF guard, multi-monitor layout, locks, orphan reaping, arg policy, shutdown |
+| **Guide** | [Playwright CDP Automation](./docs/playwright-automation.md) | `PlaywrightCdpAdapter`, `ManagedPage`, zero-eval `SmartActions`/`SmartLocator`, `ActionExecutionTracker`, CDP uploads, `CompatPageActions`, custom adapters |
+| **Guide** | [Fingerprints, Provisioning & Storage](./docs/fingerprints-provision-and-storage.md) | OS-consistent fingerprints, `ExtendedParamsStrategy`, `RemoteSyncStrategy`, SHA-512 binary/extension provisioning, JSON & WAL SQLite stores |
+| **Guide** | [Error Handling & Troubleshooting](./docs/error-handling.md) | Complete 28-code `BrowserDeckError` matrix, retry/recovery recipe, and common troubleshooting answers |
+| **Explanation** | [Architecture](./docs/architecture.md) | Design rationale for the 5-subpath isolation boundary, 10-stage launch pipeline, and security invariants |
+| **Reference** | [API Reference](./docs/api-reference.md) | Complete reference for all 5 subpaths, contracts, error codes, and lifecycle methods |
 
 Project policies and history:
 

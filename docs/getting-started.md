@@ -8,6 +8,8 @@ This tutorial walks through installing `browserdeck`, launching your first manag
 
 ```bash
 pnpm add browserdeck
+# Or install directly from source / GitHub:
+pnpm add github:Thanhh2615/browserdeck
 ```
 
 If you want built-in Playwright CDP control or SQLite profile storage, install the corresponding optional peer dependency:
@@ -156,7 +158,52 @@ const deck = createBrowserDeck({ profileStore })
 void deck
 ```
 
-## 7. Graceful Global Teardown
+## 7. Offline Testing With a Fake `BrowserControlAdapter`
+
+Because root `browserdeck` has zero runtime dependency on `playwright-core`, you can test your full launch, lock, layout, proxy-tunnel, and teardown pipeline offline without spawning a real Chromium binary:
+
+```ts
+import {
+  createBrowserDeck,
+  type BrowserControlAdapter,
+  type BrowserLaunchConfig,
+} from 'browserdeck'
+
+const launchedArgs: string[][] = []
+
+const fakeAdapter: BrowserControlAdapter<{ id: string }, { url: () => string }> = {
+  name: 'fake-adapter',
+  async launch(config: BrowserLaunchConfig) {
+    launchedArgs.push([...config.args])
+    return { browser: { id: config.profileId }, debugPort: config.debugPort }
+  },
+  async acquirePage() {
+    return { url: () => 'about:blank' }
+  },
+  async close() {},
+}
+
+const deck = createBrowserDeck({
+  monitors: [{ width: 1920, height: 1080, originX: 0, originY: 0, taskBarHeight: 40 }],
+})
+
+const { session, page } = await deck.launch({
+  launchOptions: {
+    profileId: 'test-01',
+    executablePath: '/usr/bin/chromium',
+    userDataDir: './tmp-profiles/test-01',
+    autoPosition: true,
+  },
+  adapter: fakeAdapter,
+})
+
+void page.url()
+void launchedArgs
+await session.stop()
+await deck.shutdownAll()
+```
+
+## 8. Graceful Global Teardown
 
 Always shut down the deck on process exit so all active sessions, local tunnels, child processes, and layout pools release cleanly:
 
@@ -167,4 +214,10 @@ if (shutdownErrors.length > 0) {
 }
 ```
 
-Next steps: read [Architecture](./architecture.md) or browse the full [API Reference](./api-reference.md).
+Next steps:
+
+- [Proxies, Window Layout, and Process Lifecycle](./proxies-layout-and-lifecycle.md)
+- [Playwright CDP Automation & Custom Adapters](./playwright-automation.md)
+- [Fingerprints, Provisioning, and Profile Storage](./fingerprints-provision-and-storage.md)
+- [Error Handling & Troubleshooting](./error-handling.md)
+- [Architecture](./architecture.md) and [API Reference](./api-reference.md)

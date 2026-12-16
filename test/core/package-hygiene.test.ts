@@ -287,7 +287,7 @@ describe('package hygiene and build isolation invariants', () => {
 
   it('keeps markdown documentation free of embedded images/SVGs and broken relative links', async () => {
     const docFiles = (await collectDocFiles()).filter((filePath) => filePath.endsWith('.md'))
-    expect(docFiles).toHaveLength(8)
+    expect(docFiles).toHaveLength(12)
 
     const imageHits: string[] = []
     const brokenLinks: string[] = []
