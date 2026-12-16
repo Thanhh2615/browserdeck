@@ -1,0 +1,256 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify (Node ${{ matrix.node-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [20, 22]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm run typecheck
+
+      - name: Lint
+        run: pnpm run lint
+
+      - name: Build
+        run: pnpm run build
+
+      - name: Test
+        run: pnpm test
+
+      - name: Smoke test ESM and CJS entrypoints
+        run: |
+          node --input-type=module -e "
+            import assert from 'node:assert/strict';
+            import * as root from './dist/index.js';
+            import * as pw from './dist/playwright/index.js';
+            import * as fp from './dist/fingerprint/index.js';
+            import * as prov from './dist/provision/index.js';
+            import * as sql from './dist/sqlite/index.js';
+            const deck = root.createBrowserDeck();
+            assert.equal(JSON.stringify(deck), '{}');
+            assert.equal(Object.keys(deck).length, 0);
+            assert.equal(typeof pw.PlaywrightCdpAdapter, 'function');
+            assert.equal(typeof fp.generateFingerprintProfile, 'function');
+            assert.equal(typeof prov.BinaryProvisioner, 'function');
+            assert.equal(typeof sql.createSqliteProfileStore, 'function');
+          "
+          node -e "
+            const assert = require('node:assert/strict');
+            const root = require('./dist/index.cjs');
+            const pw = require('./dist/playwright/index.cjs');
+            const fp = require('./dist/fingerprint/index.cjs');
+            const prov = require('./dist/provision/index.cjs');
+            const sql = require('./dist/sqlite/index.cjs');
+            const deck = root.createBrowserDeck();
+            assert.equal(JSON.stringify(deck), '{}');
+            assert.equal(Object.keys(deck).length, 0);
+            assert.equal(typeof pw.PlaywrightCdpAdapter, 'function');
+            assert.equal(typeof fp.generateFingerprintProfile, 'function');
+            assert.equal(typeof prov.BinaryProvisioner, 'function');
+            assert.equal(typeof sql.createSqliteProfileStore, 'function');
+          "
+
+  consumer-pack-matrix:
+    name: Consumer Pack Matrix (core / playwright / sqlite)
+    runs-on: ubuntu-latest
+    needs: verify
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build and pack tarball
+        run: |
+          rm -rf /tmp/pack
+          mkdir -p /tmp/pack
+          pnpm run build
+          pnpm pack --pack-destination /tmp/pack
+
+      - name: Matrix 1 - Core-only consumer (no playwright-core, no better-sqlite3)
+        run: |
+          rm -rf /tmp/matrix-core
+          mkdir -p /tmp/matrix-core/node_modules/browserdeck /tmp/matrix-core/node_modules/@types
+          tar -xzf /tmp/pack/browserdeck-*.tgz --strip-components=1 -C /tmp/matrix-core/node_modules/browserdeck
+          ln -s "${GITHUB_WORKSPACE}/node_modules/socks" /tmp/matrix-core/node_modules/socks
+          ln -s "${GITHUB_WORKSPACE}/node_modules/typescript" /tmp/matrix-core/node_modules/typescript
+          ln -s "${GITHUB_WORKSPACE}/node_modules/@types/node" /tmp/matrix-core/node_modules/@types/node
+
+          cat > /tmp/matrix-core/package.json << 'EOF'
+          { "name": "matrix-core", "private": true, "type": "module" }
+          EOF
+          cat > /tmp/matrix-core/consumer.ts << 'EOF'
+          import {
+            BrowserDeck,
+            BrowserDeckError,
+            createBrowserDeck,
+            parseProxyString,
+            type BrowserDeckOptions,
+          } from 'browserdeck'
+          import {
+            ExtendedParamsStrategy,
+            generateFingerprintProfile,
+            type FingerprintProfile,
+          } from 'browserdeck/fingerprint'
+          import {
+            BinaryProvisioner,
+            ExtensionProvisioner,
+            extractArchiveSafely,
+          } from 'browserdeck/provision'
+
+          const opts: BrowserDeckOptions = { monitors: [{ width: 1920, height: 1080 }] }
+          const deck: BrowserDeck = createBrowserDeck(opts)
+          const parsed = parseProxyString('socks5://203.0.113.10:1080')
+          const fp: FingerprintProfile = generateFingerprintProfile({ os: 'linux', seed: 'ci' })
+          const strategy = new ExtendedParamsStrategy({ useLocalTunnel: true, fingerprint: fp })
+          const binProv = new BinaryProvisioner({ installRoot: '/tmp/bins' })
+          const extProv = new ExtensionProvisioner({ installRoot: '/tmp/exts' })
+          void deck
+          void parsed
+          void strategy
+          void binProv
+          void extProv
+          void BrowserDeckError
+          void extractArchiveSafely
+          EOF
+          cp /tmp/matrix-core/consumer.ts /tmp/matrix-core/consumer.cts
+
+          (cd /tmp/matrix-core && node ./node_modules/typescript/bin/tsc --noEmit --skipLibCheck false --strict --exactOptionalPropertyTypes --noUncheckedIndexedAccess --noImplicitOverride --target ES2022 --lib ES2022 --module NodeNext --moduleResolution NodeNext --types node consumer.ts consumer.cts)
+
+          (cd /tmp/matrix-core && node --input-type=module -e "
+            import assert from 'node:assert/strict';
+            import { createBrowserDeck } from 'browserdeck';
+            import { generateFingerprintProfile } from 'browserdeck/fingerprint';
+            import { BinaryProvisioner } from 'browserdeck/provision';
+            const deck = createBrowserDeck();
+            assert.equal(JSON.stringify(deck), '{}');
+            assert.equal(Object.keys(deck).length, 0);
+            const fp = generateFingerprintProfile({ os: 'linux', seed: 'ci-core' });
+            assert.equal(fp.os, 'linux');
+            assert.equal(typeof BinaryProvisioner, 'function');
+          ")
+
+      - name: Matrix 2 - Playwright consumer (with playwright-core)
+        run: |
+          rm -rf /tmp/matrix-playwright
+          mkdir -p /tmp/matrix-playwright/node_modules/browserdeck /tmp/matrix-playwright/node_modules/@types
+          tar -xzf /tmp/pack/browserdeck-*.tgz --strip-components=1 -C /tmp/matrix-playwright/node_modules/browserdeck
+          ln -s "${GITHUB_WORKSPACE}/node_modules/socks" /tmp/matrix-playwright/node_modules/socks
+          ln -s "${GITHUB_WORKSPACE}/node_modules/playwright-core" /tmp/matrix-playwright/node_modules/playwright-core
+          ln -s "${GITHUB_WORKSPACE}/node_modules/typescript" /tmp/matrix-playwright/node_modules/typescript
+          ln -s "${GITHUB_WORKSPACE}/node_modules/@types/node" /tmp/matrix-playwright/node_modules/@types/node
+
+          cat > /tmp/matrix-playwright/package.json << 'EOF'
+          { "name": "matrix-playwright", "private": true, "type": "module" }
+          EOF
+          cat > /tmp/matrix-playwright/consumer.ts << 'EOF'
+          import { createBrowserDeck } from 'browserdeck'
+          import {
+            ActionExecutionTracker,
+            PlaywrightCdpAdapter,
+            createManagedPage,
+            uploadFilesViaCdp,
+          } from 'browserdeck/playwright'
+
+          const deck = createBrowserDeck()
+          const adapter = new PlaywrightCdpAdapter({ processManager: deck.processes })
+          const tracker = new ActionExecutionTracker()
+          void adapter
+          void tracker
+          void createManagedPage
+          void uploadFilesViaCdp
+          EOF
+          cp /tmp/matrix-playwright/consumer.ts /tmp/matrix-playwright/consumer.cts
+
+          (cd /tmp/matrix-playwright && node ./node_modules/typescript/bin/tsc --noEmit --skipLibCheck false --strict --exactOptionalPropertyTypes --noUncheckedIndexedAccess --noImplicitOverride --target ES2022 --lib ES2022,DOM --module NodeNext --moduleResolution NodeNext --types node consumer.ts consumer.cts)
+
+      - name: Matrix 3 - SQLite consumer (with better-sqlite3)
+        run: |
+          rm -rf /tmp/matrix-sqlite
+          mkdir -p /tmp/matrix-sqlite/node_modules/browserdeck /tmp/matrix-sqlite/node_modules/@types
+          tar -xzf /tmp/pack/browserdeck-*.tgz --strip-components=1 -C /tmp/matrix-sqlite/node_modules/browserdeck
+          ln -s "${GITHUB_WORKSPACE}/node_modules/socks" /tmp/matrix-sqlite/node_modules/socks
+          ln -s "${GITHUB_WORKSPACE}/node_modules/better-sqlite3" /tmp/matrix-sqlite/node_modules/better-sqlite3
+          ln -s "${GITHUB_WORKSPACE}/node_modules/@types/better-sqlite3" /tmp/matrix-sqlite/node_modules/@types/better-sqlite3
+          ln -s "${GITHUB_WORKSPACE}/node_modules/typescript" /tmp/matrix-sqlite/node_modules/typescript
+          ln -s "${GITHUB_WORKSPACE}/node_modules/@types/node" /tmp/matrix-sqlite/node_modules/@types/node
+
+          cat > /tmp/matrix-sqlite/package.json << 'EOF'
+          { "name": "matrix-sqlite", "private": true, "type": "module" }
+          EOF
+          cat > /tmp/matrix-sqlite/consumer.ts << 'EOF'
+          import { createBrowserDeck, type ProfileStore } from 'browserdeck'
+          import { createSqliteProfileStore, type SqliteProfileStore } from 'browserdeck/sqlite'
+
+          const store: SqliteProfileStore = createSqliteProfileStore({ filePath: '/tmp/matrix-sqlite/p.db' })
+          const asContract: ProfileStore = store
+          const deck = createBrowserDeck({ profileStore: asContract })
+          void deck
+          EOF
+          cp /tmp/matrix-sqlite/consumer.ts /tmp/matrix-sqlite/consumer.cts
+
+          (cd /tmp/matrix-sqlite && node ./node_modules/typescript/bin/tsc --noEmit --skipLibCheck false --strict --exactOptionalPropertyTypes --noUncheckedIndexedAccess --noImplicitOverride --target ES2022 --lib ES2022 --module NodeNext --moduleResolution NodeNext --types node consumer.ts consumer.cts)
+
+          (cd /tmp/matrix-sqlite && node --input-type=module -e "
+            import assert from 'node:assert/strict';
+            import { createBrowserDeck } from 'browserdeck';
+            import { createSqliteProfileStore } from 'browserdeck/sqlite';
+            const store = createSqliteProfileStore({ filePath: '/tmp/matrix-sqlite/profiles.sqlite' });
+            await store.initialize();
+            assert.equal(store.getJournalMode(), 'wal');
+            const deck = createBrowserDeck({ profileStore: store });
+            const now = new Date().toISOString();
+            await deck.profileStore.upsert({
+              id: 'ci-prof-1',
+              engine: 'chromium',
+              userDataDir: '/tmp/matrix-sqlite/u1',
+              createdAt: now,
+              updatedAt: now,
+            });
+            const loaded = await deck.profileStore.get('ci-prof-1');
+            assert.equal(loaded?.id, 'ci-prof-1');
+            assert.equal(await deck.profileStore.delete('ci-prof-1'), true);
+            await store.close();
+          ")
