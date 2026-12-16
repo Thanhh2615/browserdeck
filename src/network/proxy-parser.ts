@@ -1,5 +1,4 @@
 import { isIPv4, isIPv6 } from 'node:net'
-import { redactProxyCredentials } from '../contracts/logger.js'
 import type { ParsedProxy, ProxyConfig, ProxyProtocol } from '../contracts/types.js'
 import { BrowserDeckError } from '../errors.js'
 
@@ -29,46 +28,8 @@ function parseProxyProtocol(value: string): ProxyProtocol | undefined {
   }
 }
 
-function redactInvalidProxyInput(raw: string): string {
-  const trimmed = raw.trim()
-  if (trimmed.length === 0) {
-    return '<empty>'
-  }
-
-  let safe = redactProxyCredentials(trimmed)
-  const schemeIdx = safe.indexOf('://')
-  const authorityStart = schemeIdx >= 0 ? schemeIdx + 3 : 0
-  const atIdx = safe.lastIndexOf('@')
-  if (atIdx > authorityStart) {
-    safe = `${safe.slice(0, authorityStart)}***:***@${safe.slice(atIdx + 1)}`
-  }
-  if (schemeIdx >= 0 || atIdx >= 0) {
-    return safe
-  }
-
-  if (safe.startsWith('[')) {
-    const closeIdx = safe.indexOf(']:')
-    if (closeIdx > 1) {
-      const colonIdx = safe.indexOf(':', closeIdx + 2)
-      if (colonIdx >= 0) {
-        return `${safe.slice(0, colonIdx)}:***:***`
-      }
-    }
-    return safe
-  }
-
-  if (!isIPv6(safe)) {
-    const parts = safe.split(':')
-    if (parts.length >= 3) {
-      return `${parts[0] ?? ''}:${parts[1] ?? ''}:***:***`
-    }
-  }
-  return safe
-}
-
-function throwProxyInvalid(reason: string, rawInput?: string): never {
-  const suffix = rawInput !== undefined ? `: ${redactInvalidProxyInput(rawInput)}` : ''
-  throw new BrowserDeckError('PROXY_INVALID', `${reason}${suffix}`)
+function throwProxyInvalid(reason: string): never {
+  throw new BrowserDeckError('PROXY_INVALID', reason)
 }
 
 function validateHost(rawHost: string): string | undefined {
@@ -148,28 +109,28 @@ function parseProxyUrl(trimmed: string): ParsedProxy {
   try {
     parsedUrl = new URL(trimmed)
   } catch {
-    throwProxyInvalid('Invalid proxy URL', trimmed)
+    throwProxyInvalid('Invalid proxy URL')
   }
 
   const protocol = parseProxyProtocol(parsedUrl.protocol.replace(/:$/, ''))
   if (protocol === undefined) {
-    throwProxyInvalid('Unsupported proxy protocol', trimmed)
+    throwProxyInvalid('Unsupported proxy protocol')
   }
   if (
     (parsedUrl.pathname !== '' && parsedUrl.pathname !== '/') ||
     parsedUrl.search !== '' ||
     parsedUrl.hash !== ''
   ) {
-    throwProxyInvalid('Invalid proxy URL path or query', trimmed)
+    throwProxyInvalid('Invalid proxy URL path or query')
   }
 
   const host = validateHost(parsedUrl.hostname)
   if (host === undefined) {
-    throwProxyInvalid('Invalid proxy host', trimmed)
+    throwProxyInvalid('Invalid proxy host')
   }
   const port = extractExplicitUrlPort(trimmed, parsedUrl, protocol)
   if (port === undefined) {
-    throwProxyInvalid('Invalid or missing proxy port', trimmed)
+    throwProxyInvalid('Invalid or missing proxy port')
   }
 
   let username: string | undefined
@@ -178,7 +139,7 @@ function parseProxyUrl(trimmed: string): ParsedProxy {
     username = parsedUrl.username.length > 0 ? decodeURIComponent(parsedUrl.username) : undefined
     password = parsedUrl.password.length > 0 ? decodeURIComponent(parsedUrl.password) : undefined
   } catch {
-    throwProxyInvalid('Invalid percent-encoded proxy credentials', trimmed)
+    throwProxyInvalid('Invalid percent-encoded proxy credentials')
   }
 
   return buildParsedProxy(protocol, host, port, username, password)
@@ -221,7 +182,7 @@ function tryParseBareUserInfo(trimmed: string): ParsedProxy | undefined {
   const username = colonIdx >= 0 ? userInfo.slice(0, colonIdx) : userInfo
   const password = colonIdx >= 0 ? userInfo.slice(colonIdx + 1) : undefined
   if (username.length === 0) {
-    throwProxyInvalid('Invalid proxy credentials', trimmed)
+    throwProxyInvalid('Invalid proxy credentials')
   }
   return buildParsedProxy('http', parsedTarget.host, parsedTarget.port, username, password)
 }
@@ -229,28 +190,28 @@ function tryParseBareUserInfo(trimmed: string): ParsedProxy | undefined {
 function parseBracketedIpv6(trimmed: string): ParsedProxy {
   const closeIdx = trimmed.indexOf(']')
   if (closeIdx <= 1 || trimmed[closeIdx + 1] !== ':') {
-    throwProxyInvalid('Invalid bracketed IPv6 proxy format', trimmed)
+    throwProxyInvalid('Invalid bracketed IPv6 proxy format')
   }
   const host = validateHost(trimmed.slice(0, closeIdx + 1))
   if (host === undefined) {
-    throwProxyInvalid('Invalid bracketed IPv6 proxy host', trimmed)
+    throwProxyInvalid('Invalid bracketed IPv6 proxy host')
   }
 
   const restParts = trimmed.slice(closeIdx + 2).split(':')
   const port = parsePortString(restParts[0])
   if (port === undefined) {
-    throwProxyInvalid('Invalid proxy port', trimmed)
+    throwProxyInvalid('Invalid proxy port')
   }
   if (restParts.length === 1) {
     return buildParsedProxy('http', host, port)
   }
   if (restParts.length === 2) {
-    throwProxyInvalid('Incomplete proxy credentials', trimmed)
+    throwProxyInvalid('Incomplete proxy credentials')
   }
 
   const username = restParts[1] ?? ''
   if (username.length === 0) {
-    throwProxyInvalid('Empty proxy username', trimmed)
+    throwProxyInvalid('Empty proxy username')
   }
   return buildParsedProxy('http', host, port, username, restParts.slice(2).join(':'))
 }
@@ -325,7 +286,7 @@ export function parseProxyString(raw: string): ParsedProxy {
     const host = validateHost(parts[0] ?? '')
     const port = parsePortString(parts[1])
     if (host === undefined || port === undefined) {
-      throwProxyInvalid(host === undefined ? 'Invalid proxy host' : 'Invalid proxy port', trimmed)
+      throwProxyInvalid(host === undefined ? 'Invalid proxy host' : 'Invalid proxy port')
     }
     return buildParsedProxy('http', host, port)
   }
@@ -342,18 +303,18 @@ export function parseProxyString(raw: string): ParsedProxy {
     const port = parsePortString(parts[1])
     const username = parts[2] ?? ''
     if (host === undefined) {
-      throwProxyInvalid('Invalid proxy host', trimmed)
+      throwProxyInvalid('Invalid proxy host')
     }
     if (port === undefined) {
-      throwProxyInvalid('Invalid proxy port', trimmed)
+      throwProxyInvalid('Invalid proxy port')
     }
     if (username.length === 0) {
-      throwProxyInvalid('Empty proxy username', trimmed)
+      throwProxyInvalid('Empty proxy username')
     }
     return buildParsedProxy('http', host, port, username, parts.slice(3).join(':'))
   }
 
-  throwProxyInvalid('Invalid proxy format', trimmed)
+  throwProxyInvalid('Invalid proxy format')
 }
 
 /**
@@ -386,7 +347,7 @@ export function normalizeProxyConfig(input: ProxyConfig | string): ParsedProxy {
 export function toChromiumProxyScheme(protocol: ProxyProtocol | string): string {
   const parsed = parseProxyProtocol(protocol)
   if (parsed === undefined) {
-    throwProxyInvalid('Unsupported proxy scheme', protocol)
+    throwProxyInvalid('Unsupported proxy scheme')
   }
   if (parsed === 'socks5h') {
     return 'socks5'

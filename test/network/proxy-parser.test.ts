@@ -256,6 +256,31 @@ describe('parseProxyString', () => {
       expectProxyInvalidNoLeak(() => parseProxyString(input), [user, pass])
     }
   })
+
+  it('never leaks credentials on malformed scheme-colon, embedded-@, or unclosed-bracket inputs', () => {
+    const cases: readonly { readonly input: string; readonly secrets: readonly string[] }[] = [
+      {
+        input: 'http://proxy.example.com:8080:secret_user:ultra_secret_pass',
+        secrets: ['secret_user', 'ultra_secret_pass'],
+      },
+      {
+        input: 'proxy.example.com:999999:secret_user:p@ssword_secret',
+        secrets: ['secret_user', 'p@ssword_secret', 'ssword_secret'],
+      },
+      {
+        input: 'proxy.example.com:notaport:secret_user@mail.com:ultra_secret_pass',
+        secrets: ['secret_user', 'secret_user@mail.com', 'ultra_secret_pass'],
+      },
+      {
+        input: '[2001:db8::1:8080:secret_user:ultra_secret_pass',
+        secrets: ['secret_user', 'ultra_secret_pass'],
+      },
+    ]
+
+    for (const testCase of cases) {
+      expectProxyInvalidNoLeak(() => parseProxyString(testCase.input), testCase.secrets)
+    }
+  })
 })
 
 describe('normalizeProxyConfig', () => {
