@@ -1,0 +1,134 @@
+{
+  "name": "browserdeck",
+  "version": "0.1.0",
+  "description": "Standalone TypeScript SDK for multi-profile Chromium orchestration, local proxy tunnels, window layout, and pluggable browser automation",
+  "keywords": [
+    "browser",
+    "automation",
+    "chromium",
+    "playwright",
+    "proxy",
+    "socks5",
+    "profiles",
+    "sqlite",
+    "typescript",
+    "sdk"
+  ],
+  "homepage": "https://github.com/Thanhh2615/browserdeck#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Thanhh2615/browserdeck.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Thanhh2615/browserdeck/issues"
+  },
+  "license": "AGPL-3.0-only",
+  "author": "Thanhh2615",
+  "type": "module",
+  "packageManager": "pnpm@12.18.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "sideEffects": false,
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./playwright": {
+      "import": {
+        "types": "./dist/playwright/index.d.ts",
+        "default": "./dist/playwright/index.js"
+      },
+      "require": {
+        "types": "./dist/playwright/index.d.cts",
+        "default": "./dist/playwright/index.cjs"
+      }
+    },
+    "./fingerprint": {
+      "import": {
+        "types": "./dist/fingerprint/index.d.ts",
+        "default": "./dist/fingerprint/index.js"
+      },
+      "require": {
+        "types": "./dist/fingerprint/index.d.cts",
+        "default": "./dist/fingerprint/index.cjs"
+      }
+    },
+    "./provision": {
+      "import": {
+        "types": "./dist/provision/index.d.ts",
+        "default": "./dist/provision/index.js"
+      },
+      "require": {
+        "types": "./dist/provision/index.d.cts",
+        "default": "./dist/provision/index.cjs"
+      }
+    },
+    "./sqlite": {
+      "import": {
+        "types": "./dist/sqlite/index.d.ts",
+        "default": "./dist/sqlite/index.js"
+      },
+      "require": {
+        "types": "./dist/sqlite/index.d.cts",
+        "default": "./dist/sqlite/index.cjs"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "clean": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\""
+  },
+  "dependencies": {
+    "socks": "^2.8.3"
+  },
+  "peerDependencies": {
+    "playwright-core": ">=1.50.0",
+    "better-sqlite3": ">=11.0.0"
+  },
+  "peerDependenciesMeta": {
+    "playwright-core": {
+      "optional": true
+    },
+    "better-sqlite3": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.1",
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/node": "^22.15.29",
+    "@vitest/coverage-v8": "^3.2.4",
+    "better-sqlite3": "^11.10.0",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
+    "playwright-core": "^1.58.1",
+    "tsup": "^8.5.0",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.46.3",
+    "vitest": "^3.2.4"
+  }
+}
