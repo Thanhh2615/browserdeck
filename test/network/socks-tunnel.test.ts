@@ -73,6 +73,8 @@ interface MockSocks5State {
   readonly seenAuth: { readonly username: string; readonly password: string }[]
   readonly seenDestinations: { readonly atyp: number; readonly host: string; readonly port: number }[]
   connectionAttempts: number
+  openUpstreamSockets: number
+  delayConnectReplyMs: number
   failConnect: boolean
 }
 
@@ -85,13 +87,19 @@ async function startMockSocks5Upstream(
     seenAuth: [],
     seenDestinations: [],
     connectionAttempts: 0,
+    openUpstreamSockets: 0,
+    delayConnectReplyMs: 0,
     failConnect: false,
   }
   const openSockets = new Set<Socket>()
 
   const server: TcpServer = createTcpServer((socket) => {
     openSockets.add(socket)
-    socket.once('close', () => openSockets.delete(socket))
+    state.openUpstreamSockets += 1
+    socket.once('close', () => {
+      openSockets.delete(socket)
+      state.openUpstreamSockets -= 1
+    })
     state.connectionAttempts += 1
 
     void (async () => {
@@ -143,6 +151,11 @@ async function startMockSocks5Upstream(
         const portBuf = await readExact(socket, 2)
         const port = ((portBuf[0] ?? 0) << 8) | (portBuf[1] ?? 0)
         state.seenDestinations.push({ atyp, host, port })
+
+        if (state.delayConnectReplyMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, state.delayConnectReplyMs))
+          if (socket.destroyed) return
+        }
 
         if (state.failConnect) {
           socket.end(Buffer.from([0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0]))
@@ -403,6 +416,54 @@ describe('SocksTunnel', () => {
     expect(recovered.state).toBe('closed')
     expect(recovered.consecutiveFailures).toBe(0)
   })
+
+  it('destroys upstream socket when client disconnects or tunnel stops mid-dial', async () => {
+    const upstreamMock = await startMockSocks5Upstream('u', 'p')
+    upstreamMock.delayConnectReplyMs = 80
+
+    const tunnel = new SocksTunnel({
+      upstream: { protocol: 'socks5', host: '127.0.0.1', port: upstreamMock.port, username: 'u', password: 'p' },
+    })
+    cleanupCallbacks.push(() => tunnel.stop())
+    const endpoint = await tunnel.start()
+
+    // Case 1: client destroys socket while #dialUpstream is awaiting upstream reply
+    const client1 = createConnection({ host: '127.0.0.1', port: endpoint.port })
+    await new Promise<void>((resolve, reject) => {
+      client1.once('connect', () => resolve())
+      client1.once('error', reject)
+    })
+    client1.write(Buffer.from([0x05, 0x01, 0x00]))
+    await readExact(client1, 2)
+    client1.write(Buffer.from([0x05, 0x01, 0x00, 0x01, 203, 0, 113, 10, 0x00, 0x50]))
+
+    // Wait until upstream has received CONNECT and is inside delayConnectReplyMs
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(upstreamMock.openUpstreamSockets).toBe(1)
+    client1.destroy()
+
+    // After upstream replies, tunnel must immediately destroy the orphaned upstream socket
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    expect(upstreamMock.openUpstreamSockets).toBe(0)
+
+    // Case 2: tunnel.stop() runs while #dialUpstream is awaiting upstream reply
+    const client2 = createConnection({ host: '127.0.0.1', port: endpoint.port })
+    await new Promise<void>((resolve, reject) => {
+      client2.once('connect', () => resolve())
+      client2.once('error', reject)
+    })
+    client2.write(Buffer.from([0x05, 0x01, 0x00]))
+    await readExact(client2, 2)
+    client2.write(Buffer.from([0x05, 0x01, 0x00, 0x01, 203, 0, 113, 10, 0x00, 0x50]))
+
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(upstreamMock.openUpstreamSockets).toBe(1)
+    await tunnel.stop()
+    client2.destroy()
+
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    expect(upstreamMock.openUpstreamSockets).toBe(0)
+  })
 })
 
 describe('SocksTunnelManager', () => {
@@ -501,5 +562,47 @@ describe('SocksTunnelManager', () => {
     if (racingEndpoint !== undefined) {
       await expectPortClosed(racingEndpoint.host, racingEndpoint.port)
     }
+  })
+
+  it('releases superseded tunnel without refCount or listener leak on concurrent same-profile proxy switch', async () => {
+    const upstreamA = await startMockSocks5Upstream('uA', 'pA')
+    const upstreamB = await startMockSocks5Upstream('uB', 'pB')
+    const manager = new SocksTunnelManager()
+    cleanupCallbacks.push(() => manager.cleanupAll())
+
+    const proxyA: ParsedProxy = {
+      protocol: 'socks5',
+      host: '127.0.0.1',
+      port: upstreamA.port,
+      username: 'uA',
+      password: 'pA',
+    }
+    const proxyB: ParsedProxy = {
+      protocol: 'socks5',
+      host: '127.0.0.1',
+      port: upstreamB.port,
+      username: 'uB',
+      password: 'pB',
+    }
+
+    const [resA, resB] = await Promise.all([
+      manager.startTunnel('prof-switch', proxyA),
+      manager.startTunnel('prof-switch', proxyB),
+    ])
+
+    expect(manager.getActiveTunnelCount()).toBe(1)
+    expect(manager.getHealth('prof-switch')?.refCount).toBe(1)
+
+    // Exactly one of the two bound ports must remain open; the superseded one must be closed
+    const closedResults = await Promise.all([
+      expectPortClosed(resA.host, resA.port).then(() => true, () => false),
+      expectPortClosed(resB.host, resB.port).then(() => true, () => false),
+    ])
+    expect(closedResults.filter(Boolean)).toHaveLength(1)
+
+    await manager.stopTunnel('prof-switch')
+    expect(manager.getActiveTunnelCount()).toBe(0)
+    await expectPortClosed(resA.host, resA.port)
+    await expectPortClosed(resB.host, resB.port)
   })
 })

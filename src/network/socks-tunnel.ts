@@ -98,12 +98,7 @@ function readExact(socket: Socket, length: number): Promise<Buffer> {
 function sendSocksReplyAndClose(socket: Socket, rep: number): void {
   if (socket.destroyed) return
   const reply = Buffer.from([0x05, rep, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
-  if (socket.writable) {
-    socket.end(reply, () => {
-      if (!socket.destroyed) socket.destroy()
-    })
-    return
-  }
+  if (socket.writable) return void socket.end(reply, () => { if (!socket.destroyed) socket.destroy() })
   socket.destroy()
 }
 
@@ -139,10 +134,7 @@ function closeTcpServer(server: TcpServer): Promise<void> {
       clearTimeout(timer)
       resolve()
     }
-    const timer = setTimeout(() => {
-      server.unref()
-      finish()
-    }, STOP_TIMEOUT_MS)
+    const timer = setTimeout(() => { server.unref(); finish() }, STOP_TIMEOUT_MS)
     timer.unref()
     server.close(() => finish())
   })
@@ -341,8 +333,13 @@ export class SocksTunnel {
 
       const slot = this.#tryAcquireCircuitSlot()
       if (!slot.allowed) return sendSocksReplyAndClose(clientSocket, 0x01)
+      const stopGen = this.#stopGeneration
       const upstreamSocket = await this.#dialUpstream(destHost, destPort, slot.isHalfOpenProbe)
       if (upstreamSocket === undefined) return sendSocksReplyAndClose(clientSocket, 0x01)
+      if (clientSocket.destroyed || stopGen !== this.#stopGeneration || !this.isRunning) {
+        upstreamSocket.destroy()
+        return
+      }
 
       clientSocket.removeListener('timeout', onTimeout)
       clientSocket.setTimeout(0)
@@ -421,21 +418,13 @@ export class SocksTunnelManager {
     this.#inFlightStarts.add(tracker)
 
     try {
-      const existingKey = this.#profileToKey.get(profileId)
-      if (existingKey !== undefined && existingKey !== key) {
-        await this.stopTunnel(profileId)
-        if (this.#cleaningUp || generation !== this.#cleanupGeneration) throw shutdownError('SOCKS tunnel acquisition cancelled by cleanup', profileId)
-      } else if (existingKey === key) {
+      if (this.#profileToKey.get(profileId) === key) {
         const current = this.#tunnelsByKey.get(key)
         if (current !== undefined) return this.#formatAcquired(current)
       }
 
       const active = this.#tunnelsByKey.get(key)
-      if (active !== undefined) {
-        active.refCount += 1
-        this.#profileToKey.set(profileId, key)
-        return this.#formatAcquired(active)
-      }
+      if (active !== undefined) return await this.#bindProfile(profileId, key, active, generation)
 
       const shared = await this.#getOrCreatePending(key, options, generation)
       if (this.#cleaningUp || generation !== this.#cleanupGeneration) {
@@ -445,11 +434,7 @@ export class SocksTunnelManager {
         }
         throw shutdownError('SOCKS tunnel acquisition cancelled by cleanup', profileId)
       }
-      if (this.#profileToKey.get(profileId) !== key) {
-        shared.refCount += 1
-        this.#profileToKey.set(profileId, key)
-      }
-      return this.#formatAcquired(shared)
+      return await this.#bindProfile(profileId, key, shared, generation)
     } finally {
       this.#inFlightStarts.delete(tracker)
       releaseTracker?.()
@@ -461,13 +446,7 @@ export class SocksTunnelManager {
     const key = this.#profileToKey.get(profileId)
     if (key === undefined) return
     this.#profileToKey.delete(profileId)
-    const shared = this.#tunnelsByKey.get(key)
-    if (shared === undefined) return
-    shared.refCount -= 1
-    if (shared.refCount <= 0) {
-      this.#tunnelsByKey.delete(key)
-      await shared.tunnel.stop()
-    }
+    await this.#releaseTunnelRef(key)
   }
 
   /** Returns health metrics for `profileId`'s tunnel, or `undefined` when none is bound. */
@@ -504,6 +483,32 @@ export class SocksTunnelManager {
 
   #formatAcquired(shared: SharedSocksTunnel): AcquiredSocksTunnel {
     return { host: shared.host, port: shared.port, proxyUrl: `socks5://${formatProxyHost(shared.host)}:${shared.port}` }
+  }
+
+  async #releaseTunnelRef(key: string): Promise<void> {
+    const shared = this.#tunnelsByKey.get(key)
+    if (shared === undefined) return
+    shared.refCount -= 1
+    if (shared.refCount <= 0) {
+      this.#tunnelsByKey.delete(key)
+      await shared.tunnel.stop()
+    }
+  }
+
+  async #bindProfile(profileId: string, key: string, shared: SharedSocksTunnel, generation: number): Promise<AcquiredSocksTunnel> {
+    const prevKey = this.#profileToKey.get(profileId)
+    if (prevKey !== key) {
+      shared.refCount += 1
+      this.#profileToKey.set(profileId, key)
+      if (prevKey !== undefined) {
+        await this.#releaseTunnelRef(prevKey).catch(() => undefined)
+        if (this.#cleaningUp || generation !== this.#cleanupGeneration) {
+          await this.stopTunnel(profileId).catch(() => undefined)
+          throw shutdownError('SOCKS tunnel acquisition cancelled by cleanup', profileId)
+        }
+      }
+    }
+    return this.#formatAcquired(shared)
   }
 
   #getOrCreatePending(key: string, options: SocksTunnelOptions, generation: number): Promise<SharedSocksTunnel> {

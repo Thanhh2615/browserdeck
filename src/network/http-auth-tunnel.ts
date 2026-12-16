@@ -264,8 +264,8 @@ export class HttpAuthTunnel {
       path: request.url ?? '/',
       headers,
       timeout: this.#cfg.connectTimeoutMs,
-      ...(this.#cfg.secure && isIP(this.#cfg.upstream.host) === 0
-        ? { servername: this.#cfg.upstream.host }
+      ...(this.#cfg.secure
+        ? { servername: isIP(this.#cfg.upstream.host) === 0 ? this.#cfg.upstream.host : '' }
         : {}),
     }
 
@@ -312,7 +312,7 @@ export class HttpAuthTunnel {
     return createTlsConnection({
       host: this.#cfg.upstream.host,
       port: this.#cfg.upstream.port,
-      ...(isIP(this.#cfg.upstream.host) === 0 ? { servername: this.#cfg.upstream.host } : {}),
+      servername: isIP(this.#cfg.upstream.host) === 0 ? this.#cfg.upstream.host : '',
     })
   }
 

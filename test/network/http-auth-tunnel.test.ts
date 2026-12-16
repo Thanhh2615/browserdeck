@@ -207,6 +207,62 @@ function expectPortClosed(host: string, port: number): Promise<void> {
   })
 }
 
+function extractTlsClientHelloSni(buf: Buffer): string | undefined {
+  if (buf.length < 44 || buf[0] !== 0x16 || buf[5] !== 0x01) return undefined
+  let offset = 43
+  const sessionIdLen = buf[offset] ?? 0
+  offset += 1 + sessionIdLen
+  if (offset + 2 > buf.length) return undefined
+  const cipherLen = buf.readUInt16BE(offset)
+  offset += 2 + cipherLen
+  if (offset + 1 > buf.length) return undefined
+  const compLen = buf[offset] ?? 0
+  offset += 1 + compLen
+  if (offset + 2 > buf.length) return undefined
+  const extLen = buf.readUInt16BE(offset)
+  offset += 2
+  const end = Math.min(buf.length, offset + extLen)
+  while (offset + 4 <= end) {
+    const extType = buf.readUInt16BE(offset)
+    const len = buf.readUInt16BE(offset + 2)
+    offset += 4
+    if (extType === 0x0000 && len >= 5 && offset + 5 <= end) {
+      const nameLen = buf.readUInt16BE(offset + 3)
+      if (offset + 5 + nameLen <= end) {
+        return buf.subarray(offset + 5, offset + 5 + nameLen).toString('utf8')
+      }
+    }
+    offset += len
+  }
+  return undefined
+}
+
+async function startTlsSniCaptureServer(): Promise<{
+  readonly port: number
+  readonly capturedSnis: (string | undefined)[]
+}> {
+  const capturedSnis: (string | undefined)[] = []
+  const sockets = new Set<Socket>()
+  const server = createTcpServer((socket) => {
+    sockets.add(socket)
+    socket.once('close', () => sockets.delete(socket))
+    socket.once('data', (chunk: Buffer) => {
+      capturedSnis.push(extractTlsClientHelloSni(chunk))
+      socket.destroy()
+    })
+  })
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => resolve())
+  })
+  const addr = server.address() as AddressInfo
+  cleanupCallbacks.push(async () => {
+    for (const s of sockets) s.destroy()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  })
+  return { port: addr.port, capturedSnis }
+}
+
 describe('HttpAuthTunnel', () => {
   it('stores all internal state in ES private fields', () => {
     const upstream: ParsedProxy = {
@@ -417,6 +473,30 @@ describe('HttpAuthTunnel', () => {
       'CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n',
     )
     expect(resp).toContain('HTTP/1.1 504')
+  })
+
+  it('disables TLS SNI for IP-addressed HTTPS upstreams and sets SNI to hostname for domain HTTPS upstreams', async () => {
+    const ipCapture = await startTlsSniCaptureServer()
+    const ipTunnel = new HttpAuthTunnel({
+      upstream: { protocol: 'https', host: '127.0.0.1', port: ipCapture.port, username: 'u', password: 'p' },
+    })
+    cleanupCallbacks.push(() => ipTunnel.stop())
+    const ipEp = await ipTunnel.start()
+
+    await sendHttpViaProxy(ipEp.port, 'http://example.com/path', { host: 'example.com' })
+    await sendRawTcp(ipEp.port, 'CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n')
+    expect(ipCapture.capturedSnis).toEqual([undefined, undefined])
+
+    const hostCapture = await startTlsSniCaptureServer()
+    const hostTunnel = new HttpAuthTunnel({
+      upstream: { protocol: 'https', host: 'localhost', port: hostCapture.port, username: 'u', password: 'p' },
+    })
+    cleanupCallbacks.push(() => hostTunnel.stop())
+    const hostEp = await hostTunnel.start()
+
+    await sendHttpViaProxy(hostEp.port, 'http://example.com/path', { host: 'example.com' })
+    await sendRawTcp(hostEp.port, 'CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n')
+    expect(hostCapture.capturedSnis).toEqual(['localhost', 'localhost'])
   })
 })
 
