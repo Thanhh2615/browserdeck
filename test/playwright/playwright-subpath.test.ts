@@ -955,4 +955,53 @@ describe('PlaywrightCdpAdapter', () => {
     await adapter.applyProxyAuth(authManaged, { username: 'u2', password: 'p2' })
     expect(authCdp.detach).toHaveBeenCalledTimes(1)
   })
+
+  it('registers Fetch.requestPaused and Fetch.authRequired listeners before Fetch.enable resolves', async () => {
+    const bundle = createFakePageBundle({
+      cdpSend: async (method) => {
+        if (method === 'Fetch.enable') {
+          bundle.cdp.emit('Fetch.requestPaused', { requestId: 'early-pause-1' })
+          bundle.cdp.emit('Fetch.authRequired', { requestId: 'early-auth-1' })
+        }
+        return {}
+      },
+    })
+
+    const processManager = {} as ProcessManager
+    const adapter = new PlaywrightCdpAdapter({ processManager })
+    const managed = createManagedPage(bundle.page)
+
+    await adapter.applyProxyAuth(managed, { username: 'early-user', password: 'early-pass' })
+
+    expect(bundle.cdp.send).toHaveBeenCalledWith('Fetch.continueRequest', {
+      requestId: 'early-pause-1',
+    })
+    expect(bundle.cdp.send).toHaveBeenCalledWith('Fetch.continueWithAuth', {
+      requestId: 'early-auth-1',
+      authChallengeResponse: {
+        response: 'ProvideCredentials',
+        username: 'early-user',
+        password: 'early-pass',
+      },
+    })
+
+    // Also verifies detach() runs cleanly if Fetch.enable rejects after listeners are registered
+    const failBundle = createFakePageBundle({
+      cdpSend: async (method) => {
+        if (method === 'Fetch.enable') {
+          throw new Error('Fetch.enable failed')
+        }
+        return {}
+      },
+    })
+    await expect(
+      adapter.applyProxyAuth(createManagedPage(failBundle.page), {
+        username: 'u',
+        password: 'p',
+      }),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof BrowserDeckError && err.code === 'ACTION_FAILED',
+    )
+    expect(failBundle.cdp.detach).toHaveBeenCalledTimes(1)
+  })
 })

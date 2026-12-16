@@ -258,14 +258,7 @@ export class PlaywrightCdpAdapter implements BrowserControlAdapter<Browser, Mana
     }
 
     const cdpSession = await page.context().newCDPSession(page)
-    try {
-      await cdpSession.send('Fetch.enable', { handleAuthRequests: true })
-    } catch (error: unknown) {
-      await cdpSession.detach().catch(() => undefined)
-      throw BrowserDeckError.wrap(error, 'ACTION_FAILED', { phase: 'proxy-auth' })
-    }
-
-    cdpSession.on('Fetch.authRequired', (event) => {
+    const onAuthRequired = (event: { readonly requestId: string }): void => {
       void cdpSession
         .send('Fetch.continueWithAuth', {
           requestId: event.requestId,
@@ -276,13 +269,24 @@ export class PlaywrightCdpAdapter implements BrowserControlAdapter<Browser, Mana
           },
         })
         .catch(() => undefined)
-    })
-
-    cdpSession.on('Fetch.requestPaused', (event) => {
+    }
+    const onRequestPaused = (event: { readonly requestId: string }): void => {
       void cdpSession
         .send('Fetch.continueRequest', { requestId: event.requestId })
         .catch(() => undefined)
-    })
+    }
+
+    cdpSession.on('Fetch.authRequired', onAuthRequired)
+    cdpSession.on('Fetch.requestPaused', onRequestPaused)
+
+    try {
+      await cdpSession.send('Fetch.enable', { handleAuthRequests: true })
+    } catch (error: unknown) {
+      cdpSession.off('Fetch.authRequired', onAuthRequired)
+      cdpSession.off('Fetch.requestPaused', onRequestPaused)
+      await cdpSession.detach().catch(() => undefined)
+      throw BrowserDeckError.wrap(error, 'ACTION_FAILED', { phase: 'proxy-auth' })
+    }
 
     this.#proxyAuthSessions.set(page, cdpSession)
     if (typeof page.once === 'function') {
