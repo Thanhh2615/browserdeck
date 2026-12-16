@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
+import { BrowserDeck, createBrowserDeck } from '../../src/client.js'
 import {
   NOOP_LOGGER,
   emitProgress,
   redactProxyCredentials,
 } from '../../src/contracts/index.js'
+import { ProviderRegistry } from '../../src/core/registry.js'
+import * as rootExports from '../../src/index.js'
 import type {
   BrowserControlAdapter,
   BrowserEngineKind,
@@ -475,5 +478,97 @@ describe('Core contract exports', () => {
     const started = await session.start()
     expect(started.debugPort).toBe(9222)
     expect(started.page.url).toBe('about:blank')
+  })
+})
+
+describe('ProviderRegistry and BrowserDeck facade', () => {
+  it('enforces duplicate registration protection unless override: true and encapsulates state', () => {
+    const registry = new ProviderRegistry()
+    expect(JSON.stringify(registry)).toBe('{}')
+    expect(Object.keys(registry)).toHaveLength(0)
+
+    const factoryA = vi.fn((config: BrowserSessionConfig) => ({
+      profileId: config.launchOptions.profileId,
+      isRunning: false,
+      async start() {
+        return { browser: {}, page: {}, debugPort: 9222 }
+      },
+      async stop() {},
+    }))
+    const factoryB = vi.fn((config: BrowserSessionConfig) => ({
+      profileId: config.launchOptions.profileId,
+      isRunning: true,
+      async start() {
+        return { browser: {}, page: {}, debugPort: 9223 }
+      },
+      async stop() {},
+    }))
+
+    registry.register('chromium', factoryA)
+    expect(registry.has('chromium')).toBe(true)
+    expect(registry.get('chromium')).toBe(factoryA)
+    expect(registry.listEngines()).toEqual(['chromium'])
+
+    expect(() => registry.register('chromium', factoryB)).toThrowError(BrowserDeckError)
+    try {
+      registry.register('chromium', factoryB)
+      expect.unreachable('expected duplicate registration INVALID_CONFIG')
+    } catch (error: unknown) {
+      expect(error).toBeInstanceOf(BrowserDeckError)
+      expect((error as BrowserDeckError).code).toBe('INVALID_CONFIG')
+    }
+
+    registry.register('chromium', factoryB, { override: true })
+    expect(registry.get('chromium')).toBe(factoryB)
+
+    expect(registry.unregister('chromium')).toBe(true)
+    expect(registry.unregister('chromium')).toBe(false)
+    expect(registry.has('chromium')).toBe(false)
+    expect(registry.listEngines()).toEqual([])
+  })
+
+  it('creates an encapsulated BrowserDeck with zero enumerable keys and enforces boundary validation', async () => {
+    const deck = createBrowserDeck({
+      monitors: [{ width: 1920, height: 1080 }],
+    })
+    expect(deck).toBeInstanceOf(BrowserDeck)
+    expect(JSON.stringify(deck)).toBe('{}')
+    expect(Object.keys(deck)).toHaveLength(0)
+
+    expect(deck.positions).toBeDefined()
+    expect(deck.shutdown.isShuttingDown).toBe(false)
+    expect(deck.tunnels.http.getActiveCount()).toBe(0)
+    expect(deck.tunnels.socks.getActiveTunnelCount()).toBe(0)
+    expect(typeof rootExports.createBrowserDeck).toBe('function')
+    expect(typeof rootExports.BrowserArgPolicy).toBe('function')
+    expect(typeof rootExports.StandardBrowserSession).toBe('function')
+    expect(typeof rootExports.MemoryProfileStore).toBe('function')
+    expect(typeof rootExports.JsonFileProfileStore).toBe('function')
+    expect(typeof rootExports.ProviderRegistry).toBe('function')
+
+    // Null/invalid launchOptions rejected immediately at facade boundary
+    expect(() =>
+      deck.createSession({
+        launchOptions: {
+          profileId: '',
+          executablePath: '/usr/bin/chromium',
+          userDataDir: '/tmp/p1',
+        },
+        adapter: {
+          name: 'mock',
+          async launch() {
+            return { browser: {}, debugPort: 9222 }
+          },
+          async acquirePage() {
+            return {}
+          },
+          async close() {},
+        },
+      }),
+    ).toThrowError(BrowserDeckError)
+
+    const errors = await deck.shutdownAll()
+    expect(errors).toEqual([])
+    expect(deck.shutdown.isShuttingDown).toBe(true)
   })
 })
