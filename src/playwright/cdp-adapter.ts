@@ -6,7 +6,7 @@ import type { Logger } from '../contracts/logger.js'
 import type { BrowserLaunchConfig } from '../contracts/types.js'
 import { BrowserDeckError, isBrowserDeckError } from '../errors.js'
 import type { ManagedProcessInfo } from '../process/launcher.js'
-import { createManagedPage } from './managed-page.js'
+import { createManagedPage, unwrapRawPage } from './managed-page.js'
 import type { ManagedPage } from './managed-page.js'
 
 /** Default maximum number of poll attempts when waiting for an initial browser page. */
@@ -112,6 +112,38 @@ function findFirstOpenPage(browser: Browser): Page | undefined {
   return undefined
 }
 
+interface ManagedCdpSessionEntry {
+  readonly session: CDPSession
+  readonly detachOnce: () => Promise<void>
+}
+
+function trackSessionOnPage(
+  store: WeakMap<Page, ManagedCdpSessionEntry>,
+  rawPage: Page,
+  session: CDPSession,
+): void {
+  let detached = false
+  const detachOnce = (): Promise<void> => {
+    if (detached) return Promise.resolve()
+    detached = true
+    if (typeof rawPage.off === 'function') {
+      rawPage.off('close', onClose)
+    }
+    return session.detach().catch(() => undefined)
+  }
+  const onClose = (): void => {
+    if (store.get(rawPage) === entry) {
+      store.delete(rawPage)
+    }
+    void detachOnce()
+  }
+  const entry: ManagedCdpSessionEntry = { session, detachOnce }
+  store.set(rawPage, entry)
+  if (typeof rawPage.once === 'function') {
+    rawPage.once('close', onClose)
+  }
+}
+
 /**
  * Playwright CDP implementation of `BrowserControlAdapter<Browser, ManagedPage>`.
  * Launches Chromium via `ProcessManager`, attaches over CDP with retry delegation,
@@ -124,7 +156,8 @@ export class PlaywrightCdpAdapter implements BrowserControlAdapter<Browser, Mana
   readonly #pagePollAttempts: number
   readonly #pagePollIntervalMs: number
   readonly #logger: Logger
-  readonly #proxyAuthSessions = new WeakMap<Page, CDPSession>()
+  readonly #proxyAuthSessions = new WeakMap<Page, ManagedCdpSessionEntry>()
+  readonly #emulationSessions = new WeakMap<Page, ManagedCdpSessionEntry>()
 
   constructor(options: PlaywrightCdpAdapterOptions) {
     const pollAttempts = options.pagePollAttempts ?? DEFAULT_PAGE_POLL_ATTEMPTS
@@ -262,13 +295,14 @@ export class PlaywrightCdpAdapter implements BrowserControlAdapter<Browser, Mana
 
   /** Enables CDP Fetch auth interception on `page` and supplies credentials on auth challenges. */
   async applyProxyAuth(page: ManagedPage, credentials: ProxyAuthCredentials): Promise<void> {
-    const previous = this.#proxyAuthSessions.get(page)
+    const rawPage = unwrapRawPage(page)
+    const previous = this.#proxyAuthSessions.get(rawPage)
     if (previous !== undefined) {
-      this.#proxyAuthSessions.delete(page)
-      await previous.detach().catch(() => undefined)
+      this.#proxyAuthSessions.delete(rawPage)
+      await previous.detachOnce()
     }
 
-    const cdpSession = await page.context().newCDPSession(page)
+    const cdpSession = await rawPage.context().newCDPSession(rawPage)
     const onAuthRequired = (event: { readonly requestId: string }): void => {
       void cdpSession
         .send('Fetch.continueWithAuth', {
@@ -299,18 +333,10 @@ export class PlaywrightCdpAdapter implements BrowserControlAdapter<Browser, Mana
       throw BrowserDeckError.wrap(error, 'ACTION_FAILED', { phase: 'proxy-auth' })
     }
 
-    this.#proxyAuthSessions.set(page, cdpSession)
-    if (typeof page.once === 'function') {
-      page.once('close', () => {
-        if (this.#proxyAuthSessions.get(page) === cdpSession) {
-          this.#proxyAuthSessions.delete(page)
-        }
-        void cdpSession.detach().catch(() => undefined)
-      })
-    }
+    trackSessionOnPage(this.#proxyAuthSessions, rawPage, cdpSession)
   }
 
-  /** Applies CDP timezone and/or locale overrides on `page` and always detaches its CDP session. */
+  /** Applies CDP timezone and/or locale overrides on `page` and retains its CDP session until re-apply or page close. */
   async applyEmulation(page: ManagedPage, options: EmulationOverrideOptions): Promise<void> {
     const timezone = options.timezone?.trim()
     const locale = options.locale?.trim()
@@ -320,7 +346,14 @@ export class PlaywrightCdpAdapter implements BrowserControlAdapter<Browser, Mana
       return
     }
 
-    const cdpSession = await page.context().newCDPSession(page)
+    const rawPage = unwrapRawPage(page)
+    const previous = this.#emulationSessions.get(rawPage)
+    if (previous !== undefined) {
+      this.#emulationSessions.delete(rawPage)
+      await previous.detachOnce()
+    }
+
+    const cdpSession = await rawPage.context().newCDPSession(rawPage)
     try {
       if (hasTimezone) {
         await cdpSession.send('Emulation.setTimezoneOverride', { timezoneId: timezone })
@@ -329,10 +362,11 @@ export class PlaywrightCdpAdapter implements BrowserControlAdapter<Browser, Mana
         await cdpSession.send('Emulation.setLocaleOverride', { locale })
       }
     } catch (error: unknown) {
-      throw BrowserDeckError.wrap(error, 'ACTION_FAILED', { phase: 'emulation' })
-    } finally {
       await cdpSession.detach().catch(() => undefined)
+      throw BrowserDeckError.wrap(error, 'ACTION_FAILED', { phase: 'emulation' })
     }
+
+    trackSessionOnPage(this.#emulationSessions, rawPage, cdpSession)
   }
 
   /** Disconnects the Playwright CDP browser handle without forcibly killing the OS process. */

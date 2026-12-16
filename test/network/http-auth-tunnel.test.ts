@@ -498,6 +498,64 @@ describe('HttpAuthTunnel', () => {
     await sendRawTcp(hostEp.port, 'CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n')
     expect(hostCapture.capturedSnis).toEqual(['localhost', 'localhost'])
   })
+
+  it('destroys downstream response cleanly on mid-body upstream reset after headers sent without unhandled error events', async () => {
+    const sockets = new Set<Socket>()
+    const resettingUpstream = createTcpServer((socket) => {
+      sockets.add(socket)
+      socket.once('close', () => sockets.delete(socket))
+      socket.once('data', () => {
+        // Send 200 OK claiming 5000 bytes, send only 10 bytes, then abruptly RST/destroy mid-body
+        socket.write(
+          'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5000\r\n\r\n0123456789',
+        )
+        setTimeout(() => {
+          socket.destroy()
+        }, 20)
+      })
+    })
+    await new Promise<void>((resolve, reject) => {
+      resettingUpstream.once('error', reject)
+      resettingUpstream.listen(0, '127.0.0.1', () => resolve())
+    })
+    const addr = resettingUpstream.address() as AddressInfo
+    cleanupCallbacks.push(async () => {
+      for (const s of sockets) s.destroy()
+      await new Promise<void>((resolve) => resettingUpstream.close(() => resolve()))
+    })
+
+    const tunnel = new HttpAuthTunnel({
+      upstream: { protocol: 'http', host: '127.0.0.1', port: addr.port, username: 'u', password: 'p' },
+    })
+    cleanupCallbacks.push(() => tunnel.stop())
+    const endpoint = await tunnel.start()
+
+    const outcome = await new Promise<{ readonly cleanEnd: boolean; readonly complete: boolean }>(
+      (resolve) => {
+        let settled = false
+        const finish = (cleanEnd: boolean, complete: boolean): void => {
+          if (settled) return
+          settled = true
+          resolve({ cleanEnd, complete })
+        }
+        const req = httpRequest(
+          { host: '127.0.0.1', port: endpoint.port, method: 'GET', path: 'http://example.com/trunc' },
+          (res) => {
+            res.on('data', () => undefined)
+            res.on('error', () => finish(false, res.complete))
+            res.on('aborted', () => finish(false, res.complete))
+            res.on('end', () => finish(true, res.complete))
+            res.on('close', () => finish(false, res.complete))
+          },
+        )
+        req.on('error', () => finish(false, false))
+        req.end()
+      },
+    )
+
+    expect(outcome.complete).toBe(false)
+    expect(outcome.cleanEnd).toBe(false)
+  })
 })
 
 describe('HttpAuthTunnelRegistry', () => {
@@ -579,5 +637,51 @@ describe('HttpAuthTunnelRegistry', () => {
     if (boundEndpoint !== undefined) {
       await expectPortClosed(boundEndpoint.host, boundEndpoint.port)
     }
+  })
+
+  it('never returns a stopped tunnel endpoint when concurrent acquire(sameProfileId) supersedes an in-flight replacement', async () => {
+    const mockProxy = await startMockHttpProxy('Basic dTpw')
+    const registry = new HttpAuthTunnelRegistry()
+    cleanupCallbacks.push(() => registry.cleanupAll())
+
+    const initial = await registry.acquire('race-prof', {
+      upstream: { protocol: 'http', host: '127.0.0.1', port: mockProxy.port, username: 'u', password: 'p' },
+    })
+
+    // Slow down ONLY the very first previous.stop() so acquire B overtakes acquire A while A awaits initial.stop()
+    const origStop = HttpAuthTunnel.prototype.stop
+    let releaseInitialStop: (() => void) | undefined
+    const initialStopEntered = new Promise<void>((resolve) => {
+      let intercepted = false
+      vi.spyOn(HttpAuthTunnel.prototype, 'stop').mockImplementation(async function (this: HttpAuthTunnel) {
+        if (!intercepted && this.localPort === initial.port) {
+          intercepted = true
+          resolve()
+          await new Promise<void>((resume) => {
+            releaseInitialStop = resume
+          })
+        }
+        return origStop.call(this)
+      })
+    })
+
+    const acquireA = registry.acquire('race-prof', {
+      upstream: { protocol: 'http', host: '127.0.0.1', port: mockProxy.port, username: 'u', password: 'p' },
+    })
+    await initialStopEntered
+
+    const acquireB = registry.acquire('race-prof', {
+      upstream: { protocol: 'http', host: '127.0.0.1', port: mockProxy.port, username: 'u', password: 'p' },
+    })
+    const winnerB = await acquireB
+    releaseInitialStop?.()
+
+    await expect(acquireA).rejects.toMatchObject({ code: 'TUNNEL_FAILED' })
+    vi.restoreAllMocks()
+
+    // Winner B's tunnel must remain live and reachable
+    const resp = await sendHttpViaProxy(winnerB.port, 'http://example.com/alive')
+    expect(resp.statusCode).toBe(200)
+    expect(registry.getActiveCount()).toBe(1)
   })
 })

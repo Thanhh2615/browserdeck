@@ -1,7 +1,8 @@
 import { existsSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { dirname, join, relative, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { createBrowserDeck } from '../../src/index.js'
 
@@ -318,5 +319,164 @@ describe('package hygiene and build isolation invariants', () => {
     const deck = createBrowserDeck()
     expect(JSON.stringify(deck)).toBe('{}')
     expect(Object.keys(deck)).toHaveLength(0)
+  })
+
+  it('preserves BrowserDeckError instanceof, isBrowserDeckError, and wrap() across all 5 built dist/ bundles (ESM and CJS)', async () => {
+    interface DistRootMod {
+      readonly BrowserDeckError: {
+        new (
+          code: string,
+          message: string,
+          options?: { readonly profileId?: string; readonly phase?: string },
+        ): Error & {
+          readonly code: string
+          readonly retryable: boolean
+          readonly phase?: string
+          readonly details?: Readonly<Record<string, unknown>>
+        }
+        wrap(
+          error: unknown,
+          fallbackCode: string,
+          options?: { readonly profileId?: string; readonly phase?: string },
+        ): Error & {
+          readonly code: string
+          readonly retryable: boolean
+          readonly phase?: string
+          readonly details?: Readonly<Record<string, unknown>>
+        }
+      }
+      readonly isBrowserDeckError: (value: unknown) => boolean
+    }
+    interface DistPlaywrightMod {
+      readonly PlaywrightCdpAdapter: new (options: {
+        readonly processManager: unknown
+        readonly pagePollAttempts?: number
+      }) => {
+        acquirePage(browser: unknown, options?: { readonly signal?: AbortSignal }): Promise<unknown>
+      }
+    }
+    interface DistFingerprintMod {
+      readonly ExtendedParamsStrategy: new (options: { readonly fingerprint?: unknown }) => unknown
+      readonly generateFingerprintProfile: (options: {
+        readonly os: 'mac' | 'win' | 'linux'
+        readonly seed: string
+      }) => Record<string, unknown>
+    }
+    interface DistProvisionMod {
+      readonly parseExpectedSha512Buffer: (expectedHash: string) => Buffer
+      readonly BinaryProvisioner: new (options: { readonly installRoot: string }) => {
+        ensureInstalled(spec: unknown, options?: { readonly signal?: AbortSignal }): Promise<unknown>
+      }
+    }
+    interface DistSqliteMod {
+      readonly createSqliteProfileStore: (options: { readonly filePath: string }) => unknown
+    }
+
+    const captureThrown = (fn: () => unknown): unknown => {
+      try {
+        fn()
+      } catch (error: unknown) {
+        return error
+      }
+      throw new Error('Expected function to throw a BrowserDeckError')
+    }
+
+    const verifyBundleSet = async (
+      label: string,
+      root: DistRootMod,
+      pw: DistPlaywrightMod,
+      fp: DistFingerprintMod,
+      prov: DistProvisionMod,
+      sql: DistSqliteMod,
+    ): Promise<void> => {
+      const macFp = fp.generateFingerprintProfile({ os: 'mac', seed: 'cross-subpath' })
+      const samples: readonly { readonly subpath: string; readonly expectedCode: string; readonly error: unknown }[] = [
+        {
+          subpath: `${label}:playwright`,
+          expectedCode: 'INVALID_CONFIG',
+          error: captureThrown(() => new pw.PlaywrightCdpAdapter({ processManager: {}, pagePollAttempts: 0 })),
+        },
+        {
+          subpath: `${label}:fingerprint`,
+          expectedCode: 'FINGERPRINT_ERROR',
+          error: captureThrown(
+            () =>
+              new fp.ExtendedParamsStrategy({
+                fingerprint: { ...macFp, os: 'win', platform: 'Win32' },
+              }),
+          ),
+        },
+        {
+          subpath: `${label}:provision`,
+          expectedCode: 'INTEGRITY_CHECK_FAILED',
+          error: captureThrown(() => prov.parseExpectedSha512Buffer('')),
+        },
+        {
+          subpath: `${label}:sqlite`,
+          expectedCode: 'PROFILE_STORE_ERROR',
+          error: captureThrown(() => sql.createSqliteProfileStore({ filePath: '' })),
+        },
+      ]
+
+      for (const sample of samples) {
+        expect(sample.error, sample.subpath).toBeInstanceOf(root.BrowserDeckError)
+        expect(root.isBrowserDeckError(sample.error), sample.subpath).toBe(true)
+        const original = sample.error as Error & {
+          readonly code: string
+          readonly retryable: boolean
+          readonly phase?: string
+          readonly details?: Readonly<Record<string, unknown>>
+        }
+        expect(original.code, sample.subpath).toBe(sample.expectedCode)
+        expect(JSON.stringify(original)).not.toContain('browserdeck.BrowserDeckError')
+
+        const wrapped = root.BrowserDeckError.wrap(original, 'PROCESS_LAUNCH_FAILED', {
+          profileId: 'cross-prof',
+        })
+        expect(wrapped, sample.subpath).toBeInstanceOf(root.BrowserDeckError)
+        expect(wrapped.code, sample.subpath).toBe(sample.expectedCode)
+        expect(wrapped.retryable, sample.subpath).toBe(original.retryable)
+        expect(wrapped.phase, sample.subpath).toBe(original.phase)
+        expect(wrapped.details, sample.subpath).toEqual(original.details)
+        expect(wrapped.stack, sample.subpath).toBe(original.stack)
+      }
+
+      // Reverse direction: root SHUTDOWN_IN_PROGRESS abort reason preserved inside subpath guards
+      const abortCtrl = new AbortController()
+      abortCtrl.abort(new root.BrowserDeckError('SHUTDOWN_IN_PROGRESS', 'Shutdown active'))
+      const pwAdapter = new pw.PlaywrightCdpAdapter({ processManager: {} })
+      await expect(pwAdapter.acquirePage({}, { signal: abortCtrl.signal })).rejects.toMatchObject({
+        code: 'SHUTDOWN_IN_PROGRESS',
+      })
+      const binProv = new prov.BinaryProvisioner({ installRoot: join(PACKAGE_ROOT, 'dist') })
+      await expect(
+        binProv.ensureInstalled(
+          { id: 'x', version: '1', url: 'https://example.test/x.zip', sha512: '0'.repeat(128) },
+          { signal: abortCtrl.signal },
+        ),
+      ).rejects.toMatchObject({ code: 'SHUTDOWN_IN_PROGRESS' })
+    }
+
+    const importDist = async <T>(relPath: string): Promise<T> =>
+      (await import(pathToFileURL(join(PACKAGE_ROOT, relPath)).href)) as T
+
+    await verifyBundleSet(
+      'esm',
+      await importDist<DistRootMod>('dist/index.js'),
+      await importDist<DistPlaywrightMod>('dist/playwright/index.js'),
+      await importDist<DistFingerprintMod>('dist/fingerprint/index.js'),
+      await importDist<DistProvisionMod>('dist/provision/index.js'),
+      await importDist<DistSqliteMod>('dist/sqlite/index.js'),
+    )
+
+    const requireFromRoot = createRequire(import.meta.url)
+    await verifyBundleSet(
+      'cjs',
+      requireFromRoot(join(PACKAGE_ROOT, 'dist/index.cjs')) as DistRootMod,
+      requireFromRoot(join(PACKAGE_ROOT, 'dist/playwright/index.cjs')) as DistPlaywrightMod,
+      requireFromRoot(join(PACKAGE_ROOT, 'dist/fingerprint/index.cjs')) as DistFingerprintMod,
+      requireFromRoot(join(PACKAGE_ROOT, 'dist/provision/index.cjs')) as DistProvisionMod,
+      requireFromRoot(join(PACKAGE_ROOT, 'dist/sqlite/index.cjs')) as DistSqliteMod,
+    )
   })
 })

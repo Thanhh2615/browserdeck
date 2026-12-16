@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_ALLOWED_EXECUTABLES,
   OrphanReaper,
+  parsePosixPsOutput,
 } from '../../src/process/orphan-reaper.js'
 import type { ProcessEntry } from '../../src/process/orphan-reaper.js'
 
@@ -51,6 +52,9 @@ describe('OrphanReaper', () => {
     expect(DEFAULT_ALLOWED_EXECUTABLES).toContain('brave')
     expect(DEFAULT_ALLOWED_EXECUTABLES).toContain('opera')
     expect(DEFAULT_ALLOWED_EXECUTABLES).toContain('google-chrome')
+    expect(DEFAULT_ALLOWED_EXECUTABLES).toContain('google chrome')
+    expect(DEFAULT_ALLOWED_EXECUTABLES).toContain('brave browser')
+    expect(DEFAULT_ALLOWED_EXECUTABLES).toContain('microsoft edge')
     expect(DEFAULT_ALLOWED_EXECUTABLES).toContain('electron')
   })
 
@@ -244,5 +248,38 @@ describe('OrphanReaper', () => {
     // Second run with nothing left must succeed cleanly ignoring ENOENT
     const secondRun = await reaper.cleanupStaleArtifacts(profileDir)
     expect(secondRun).toEqual([])
+  })
+
+  it('parses macOS .app space-containing ps output and kills Chrome/Brave/Edge orphans without matching spoofed args', async () => {
+    const psOutput = [
+      '  301 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=/Users/dev/profiles/p1 --no-first-run',
+      '  302 /Applications/Brave Browser.app/Contents/MacOS/Brave Browser --user-data-dir=/Users/dev/profiles/p1',
+      '  303 /Users/dev/My Apps/Microsoft Edge.app/Contents/MacOS/Microsoft Edge --user-data-dir=/Users/dev/profiles/p1',
+      '  304 /usr/bin/chromium --user-data-dir=/Users/dev/profiles/p1 --headless',
+      '  305 /usr/bin/node /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=/Users/dev/profiles/p1',
+      '  306 node script.js /Applications/Brave Browser.app/Contents/MacOS/Brave Browser --user-data-dir=/Users/dev/profiles/p1',
+    ].join('\n')
+
+    const parsed = parsePosixPsOutput(psOutput)
+    expect(parsed.map((e) => [e.pid, e.executableName])).toEqual([
+      [301, 'google chrome'],
+      [302, 'brave browser'],
+      [303, 'microsoft edge'],
+      [304, 'chromium'],
+      [305, 'node'],
+      [306, 'node'],
+    ])
+
+    const killProcess = vi.fn().mockResolvedValue(undefined)
+    const reaper = new OrphanReaper({
+      queryProcesses: async () => parsed,
+      killProcess,
+      platform: 'darwin',
+    })
+
+    const result = await reaper.killOrphanByProfile('/Users/dev/profiles/p1')
+    expect(result.killedPids).toEqual([301, 302, 303, 304])
+    expect(killProcess).not.toHaveBeenCalledWith(305, expect.anything())
+    expect(killProcess).not.toHaveBeenCalledWith(306, expect.anything())
   })
 })

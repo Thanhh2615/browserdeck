@@ -558,4 +558,97 @@ describe('ExitIpResolver', () => {
     await expect(resolver.resolveExitIp({ signal: controller.signal })).rejects.toThrow()
     expect(fetcher).not.toHaveBeenCalled()
   })
+
+  it('fails closed with INVALID_CONFIG when proxy is passed without a custom proxy-aware fetcher and forwards proxy when custom fetcher is configured', async () => {
+    const proxy = { protocol: 'socks5' as const, host: '203.0.113.10', port: 1080 }
+    const defaultResolver = new ExitIpResolver({
+      endpoints: ['https://api.ipify.org'],
+      dnsLookup: createPublicDns(),
+    })
+
+    await expectErrorCode(
+      defaultResolver.resolveExitIp({ cacheKey: 'socks5://203.0.113.10:1080', proxy }),
+      'INVALID_CONFIG',
+    )
+    expect(defaultResolver.getCacheSize()).toBe(0)
+
+    let seenProxy: unknown
+    const customFetcher = vi.fn<ExitIpFetcher>(async (_url, init) => {
+      seenProxy = init?.proxy
+      return makeResponse('93.184.216.34')
+    })
+    const customResolver = new ExitIpResolver({
+      endpoints: ['https://api.ipify.org'],
+      fetcher: customFetcher,
+      dnsLookup: createPublicDns(),
+    })
+
+    expect(await customResolver.resolveExitIp({ cacheKey: 'socks5://203.0.113.10:1080', proxy })).toBe(
+      '93.184.216.34',
+    )
+    expect(seenProxy).toEqual(proxy)
+  })
+
+  it('decouples per-caller AbortSignals in deduped in-flight fetches so one caller aborting does not cancel peers', async () => {
+    let finishFetch: ((res: ReturnType<typeof makeResponse>) => void) | undefined
+    let sharedFetchSignal: AbortSignal | undefined
+    const fetcher = vi.fn<ExitIpFetcher>(
+      (_url, init) =>
+        new Promise((resolve, reject) => {
+          sharedFetchSignal = init?.signal
+          finishFetch = resolve
+          init?.signal?.addEventListener('abort', () => reject(new Error('shared-aborted')), {
+            once: true,
+          })
+        }),
+    )
+
+    const resolver = new ExitIpResolver({
+      endpoints: ['https://api.ipify.org'],
+      fetcher,
+      dnsLookup: createPublicDns(),
+    })
+
+    // Case 1: Caller A aborts while Caller B stays active -> A rejects immediately, B succeeds
+    const ctrlA = new AbortController()
+    const ctrlB = new AbortController()
+    const promiseA = resolver.resolveExitIp({ cacheKey: 'shared-1', signal: ctrlA.signal })
+    const promiseB = resolver.resolveExitIp({ cacheKey: 'shared-1', signal: ctrlB.signal })
+    await new Promise((resolve) => setImmediate(resolve))
+
+    ctrlA.abort(new Error('caller-a-aborted'))
+    await expect(promiseA).rejects.toThrow('caller-a-aborted')
+    expect(sharedFetchSignal?.aborted).toBe(false)
+
+    finishFetch?.(makeResponse('93.184.216.34'))
+    expect(await promiseB).toBe('93.184.216.34')
+    expect(fetcher).toHaveBeenCalledTimes(1)
+
+    // Case 2: Caller B (second joiner) aborts -> B rejects immediately, Caller A still succeeds
+    const ctrlA2 = new AbortController()
+    const ctrlB2 = new AbortController()
+    const promiseA2 = resolver.resolveExitIp({ cacheKey: 'shared-2', signal: ctrlA2.signal })
+    const promiseB2 = resolver.resolveExitIp({ cacheKey: 'shared-2', signal: ctrlB2.signal })
+    await new Promise((resolve) => setImmediate(resolve))
+
+    ctrlB2.abort(new Error('caller-b-aborted'))
+    await expect(promiseB2).rejects.toThrow('caller-b-aborted')
+    expect(sharedFetchSignal?.aborted).toBe(false)
+
+    finishFetch?.(makeResponse('1.1.1.1'))
+    expect(await promiseA2).toBe('1.1.1.1')
+
+    // Case 3: ALL callers abort -> underlying shared signal IS aborted cleanly
+    const ctrlA3 = new AbortController()
+    const ctrlB3 = new AbortController()
+    const promiseA3 = resolver.resolveExitIp({ cacheKey: 'shared-3', signal: ctrlA3.signal })
+    const promiseB3 = resolver.resolveExitIp({ cacheKey: 'shared-3', signal: ctrlB3.signal })
+    await new Promise((resolve) => setImmediate(resolve))
+
+    ctrlA3.abort(new Error('all-abort-a'))
+    ctrlB3.abort(new Error('all-abort-b'))
+    await expect(promiseA3).rejects.toThrow('all-abort-a')
+    await expect(promiseB3).rejects.toThrow('all-abort-b')
+    expect(sharedFetchSignal?.aborted).toBe(true)
+  })
 })

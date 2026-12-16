@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, posix, win32 } from 'node:path'
 import { NOOP_LOGGER } from '../contracts/logger.js'
 import type { Logger } from '../contracts/logger.js'
 import { BrowserDeckError, isBrowserDeckError } from '../errors.js'
@@ -10,6 +10,7 @@ const DEFAULT_STALE_MS = 30_000
 const DEFAULT_HEARTBEAT_MS = 10_000
 const DEFAULT_TIMEOUT_MS = 30_000
 const DEFAULT_POLL_INTERVAL_MS = 100
+const RECLAIM_LOCK_STALE_MS = 5_000
 
 /** Configuration options for cross-process profile locking. */
 export interface ProfileLockOptions {
@@ -63,19 +64,14 @@ export function normalizeLockTargetKey(
   if (trimmed.length === 0) {
     return ''
   }
-  const isUnc = platform === 'win32' && (trimmed.startsWith('\\\\') || trimmed.startsWith('//'))
-  let normalized = trimmed.replace(/[\\/]+/g, '/')
-  if (isUnc) {
-    normalized = `/${normalized}`
-  }
-  normalized = normalized.replace(/\/+$/, '')
-
   if (platform === 'win32') {
+    let normalized = win32.normalize(trimmed).replace(/\\/g, '/').replace(/\/+$/, '')
     if (/^[a-zA-Z]:$/.test(normalized)) {
       normalized = `${normalized}/`
     }
     return normalized.toLowerCase()
   }
+  const normalized = posix.normalize(trimmed.replace(/\\/g, '/')).replace(/\/+$/, '')
   return normalized.length === 0 ? '/' : normalized
 }
 
@@ -176,13 +172,18 @@ async function safeUnlink(filePath: string): Promise<void> {
   }
 }
 
-async function tryReclaimExistingLock(
+type ExistingLockState =
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'busy' }
+  | { readonly kind: 'stale-corrupt'; readonly corruptAgeMs: number }
+  | { readonly kind: 'stale-dead'; readonly payload: LockFilePayload; readonly lockAgeMs: number }
+
+async function inspectExistingLock(
   lockFilePath: string,
   staleMs: number,
   isProcessAlive: (pid: number) => boolean,
   now: () => number,
-  logger: Logger,
-): Promise<'retry-now' | 'wait'> {
+): Promise<ExistingLockState> {
   let raw: string
   let fileMtimeMs: number
   try {
@@ -193,32 +194,115 @@ async function tryReclaimExistingLock(
     raw = content
     fileMtimeMs = fileStat.mtimeMs
   } catch (error: unknown) {
-    return getErrnoCode(error) === 'ENOENT' ? 'retry-now' : 'wait'
+    return getErrnoCode(error) === 'ENOENT' ? { kind: 'missing' } : { kind: 'busy' }
   }
 
   const payload = parseLockFilePayload(raw)
   if (payload === null) {
     const corruptAgeMs = now() - fileMtimeMs
-    if (corruptAgeMs > staleMs) {
-      logger.warn('Reclaiming stale corrupted profile lock file', { lockFilePath, corruptAgeMs })
-      await safeUnlink(lockFilePath).catch(() => undefined)
-      return 'retry-now'
-    }
-    return 'wait'
+    return corruptAgeMs > staleMs ? { kind: 'stale-corrupt', corruptAgeMs } : { kind: 'busy' }
   }
 
   const lockAgeMs = now() - payload.updatedAt
   if (lockAgeMs <= staleMs || isProcessAlive(payload.pid)) {
+    return { kind: 'busy' }
+  }
+  return { kind: 'stale-dead', payload, lockAgeMs }
+}
+
+async function isReclaimGuardStale(reclaimPath: string, now: () => number): Promise<boolean> {
+  try {
+    const [raw, fileStat] = await Promise.all([
+      readFile(reclaimPath, 'utf8'),
+      stat(reclaimPath),
+    ])
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      const createdAt = readOwnProp(parsed, 'createdAt')
+      if (typeof createdAt === 'number' && Number.isFinite(createdAt)) {
+        return now() - createdAt > RECLAIM_LOCK_STALE_MS
+      }
+    }
+    return Date.now() - fileStat.mtimeMs > RECLAIM_LOCK_STALE_MS
+  } catch (error: unknown) {
+    return getErrnoCode(error) === 'ENOENT'
+  }
+}
+
+async function acquireReclaimGuard(reclaimPath: string, now: () => number): Promise<boolean> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const handle = await open(reclaimPath, 'wx')
+      try {
+        await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: now() }), 'utf8')
+      } finally {
+        await handle.close().catch(() => undefined)
+      }
+      return true
+    } catch (error: unknown) {
+      if (getErrnoCode(error) !== 'EEXIST') {
+        return false
+      }
+      if (attempt === 0 && (await isReclaimGuardStale(reclaimPath, now))) {
+        await safeUnlink(reclaimPath).catch(() => undefined)
+        continue
+      }
+      return false
+    }
+  }
+  return false
+}
+
+async function tryReclaimExistingLock(
+  lockFilePath: string,
+  staleMs: number,
+  isProcessAlive: (pid: number) => boolean,
+  now: () => number,
+  logger: Logger,
+): Promise<'retry-now' | 'wait'> {
+  const initial = await inspectExistingLock(lockFilePath, staleMs, isProcessAlive, now)
+  if (initial.kind === 'missing') {
+    return 'retry-now'
+  }
+  if (initial.kind === 'busy') {
     return 'wait'
   }
 
-  logger.warn('Stealing stale profile lock from dead owner PID', {
-    lockFilePath,
-    pid: payload.pid,
-    lockAgeMs,
-  })
-  await safeUnlink(lockFilePath).catch(() => undefined)
-  return 'retry-now'
+  const reclaimPath = `${lockFilePath}.reclaim`
+  if (!(await acquireReclaimGuard(reclaimPath, now))) {
+    return 'wait'
+  }
+
+  try {
+    const current = await inspectExistingLock(lockFilePath, staleMs, isProcessAlive, now)
+    if (current.kind === 'missing') {
+      return 'retry-now'
+    }
+    if (initial.kind === 'stale-corrupt' && current.kind === 'stale-corrupt') {
+      logger.warn('Reclaiming stale corrupted profile lock file', {
+        lockFilePath,
+        corruptAgeMs: current.corruptAgeMs,
+      })
+      await safeUnlink(lockFilePath).catch(() => undefined)
+      return 'retry-now'
+    }
+    if (
+      initial.kind === 'stale-dead' &&
+      current.kind === 'stale-dead' &&
+      current.payload.ownerToken === initial.payload.ownerToken
+    ) {
+      logger.warn('Stealing stale profile lock from dead owner PID', {
+        lockFilePath,
+        pid: current.payload.pid,
+        lockAgeMs: current.lockAgeMs,
+      })
+      await safeUnlink(lockFilePath).catch(() => undefined)
+      return 'retry-now'
+    }
+    return 'wait'
+  } finally {
+    await safeUnlink(reclaimPath).catch(() => undefined)
+  }
 }
 
 async function writeExclusiveLockFile(

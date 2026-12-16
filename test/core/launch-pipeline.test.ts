@@ -1,6 +1,6 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createBrowserDeck } from '../../src/client.js'
 import type {
@@ -449,5 +449,193 @@ describe('StandardBrowserSession & LaunchPipeline', () => {
     expect(shutdownErrors).toEqual([])
     expect(deck.tunnels.http.getActiveCount()).toBe(0)
     expect(deck.tunnels.socks.getActiveTunnelCount()).toBe(0)
+  })
+
+  it('aborts in-flight blocked launches immediately on shutdownAll(), stops active sessions on direct shutdown.initiate(), and rolls back mid-launch shutdown races', async () => {
+    const dir = await createTempDir()
+    const deck = createBrowserDeck({ lockDir: join(dir, 'locks') })
+
+    // 1. Direct deck.shutdown.initiate() stops active sessions, runs strategy hooks, and releases locks
+    const beforeStop = vi.fn(async () => undefined)
+    const afterStop = vi.fn(async () => undefined)
+    const closeSpy = vi.fn(async (browser: FakeBrowser) => {
+      browser.closed = true
+    })
+
+    const launched = await deck.launch({
+      launchOptions: {
+        profileId: 'active-on-shutdown',
+        executablePath: '/usr/bin/chromium',
+        userDataDir: join(dir, 'active-on-shutdown'),
+        debugPort: 19410,
+      },
+      adapter: createFakeAdapter({ close: closeSpy }),
+      strategy: {
+        name: 'hook-spy',
+        buildArgs: () => [],
+        beforeStop,
+        afterStop,
+      },
+    })
+    expect(launched.session.isRunning).toBe(true)
+
+    const initErrors = await deck.shutdown.initiate()
+    expect(initErrors).toEqual([])
+    expect(launched.session.isRunning).toBe(false)
+    expect(closeSpy).toHaveBeenCalledTimes(1)
+    expect(beforeStop).toHaveBeenCalledTimes(1)
+    expect(afterStop).toHaveBeenCalledTimes(1)
+
+    // 2. shutdownAll() immediately aborts an in-flight start blocked inside adapter.launch (does not stall)
+    const deck2 = createBrowserDeck({ lockDir: join(dir, 'locks-2') })
+    let launchStartedResolve: (() => void) | undefined
+    const launchStarted = new Promise<void>((resolve) => {
+      launchStartedResolve = resolve
+    })
+    const blockingAdapter = createFakeAdapter({
+      launch: (config) =>
+        new Promise((_resolve, reject) => {
+          launchStartedResolve?.()
+          const onAbort = (): void => {
+            reject(config.signal?.reason ?? new Error('aborted'))
+          }
+          if (config.signal?.aborted) {
+            onAbort()
+            return
+          }
+          config.signal?.addEventListener('abort', onAbort, { once: true })
+        }),
+    })
+
+    const inFlight = deck2.launch({
+      launchOptions: {
+        profileId: 'blocked-launch',
+        executablePath: '/usr/bin/chromium',
+        userDataDir: join(dir, 'blocked-launch'),
+        debugPort: 19411,
+      },
+      adapter: blockingAdapter,
+    })
+    await launchStarted
+
+    const startedAt = Date.now()
+    const shutdownPromise = deck2.shutdownAll()
+    await expect(inFlight).rejects.toMatchObject({ code: 'SHUTDOWN_IN_PROGRESS' })
+    await expect(shutdownPromise).resolves.toEqual([])
+    expect(Date.now() - startedAt).toBeLessThan(1_000)
+
+    // 3. Shutdown arriving right before ready rolls back cleanly and never leaves session running
+    const deck3 = createBrowserDeck({ lockDir: join(dir, 'locks-3') })
+    const lateClose = vi.fn(async (browser: FakeBrowser) => {
+      browser.closed = true
+    })
+    const lateAdapter = createFakeAdapter({
+      close: lateClose,
+      async acquirePage(browser) {
+        await deck3.shutdown.initiate()
+        return { id: `late-page-${browser.id}` }
+      },
+    })
+    const lateSession = deck3.createSession({
+      launchOptions: {
+        profileId: 'late-shutdown',
+        executablePath: '/usr/bin/chromium',
+        userDataDir: join(dir, 'late-shutdown'),
+        proxy: 'http://alice:secret@203.0.113.10:8080',
+        debugPort: 19412,
+      },
+      adapter: lateAdapter,
+    })
+
+    await expect(lateSession.start()).rejects.toMatchObject({ code: 'SHUTDOWN_IN_PROGRESS' })
+    expect(lateSession.isRunning).toBe(false)
+    expect(lateClose).toHaveBeenCalledTimes(1)
+    expect(deck3.tunnels.http.getActiveCount()).toBe(0)
+  })
+
+  it('normalizes relative userDataDir paths when acquiring profile locks and fails closed on verifyProxy without proxy-aware fetcher', async () => {
+    const dir = await createTempDir()
+    const relPath = join('browserdeck-rel-lock-check', 'sub', '..', 'profile-a')
+    const absPath = resolve(relPath)
+    const lockDir = join(dir, 'locks-rel')
+
+    const deck = createBrowserDeck({ lockDir })
+    const first = await deck.launch({
+      launchOptions: {
+        profileId: 'rel-1',
+        executablePath: '/usr/bin/chromium',
+        userDataDir: absPath,
+        debugPort: 19420,
+      },
+      adapter: createFakeAdapter(),
+    })
+
+    // Relative path pointing to the same directory must collide on the exact same profile lock
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(new BrowserDeckError('LOCK_TIMEOUT', 'aborted-wait')), 40)
+    await expect(
+      deck.launch({
+        launchOptions: {
+          profileId: 'rel-2',
+          executablePath: '/usr/bin/chromium',
+          userDataDir: relPath,
+          debugPort: 19421,
+          signal: controller.signal,
+        },
+        adapter: createFakeAdapter(),
+      }),
+    ).rejects.toMatchObject({ code: 'LOCK_TIMEOUT' })
+
+    await first.session.stop()
+
+    // verifyProxy: true without custom proxy-aware fetcher must fail closed with INVALID_CONFIG
+    await expect(
+      deck.launch({
+        launchOptions: {
+          profileId: 'verify-fail-closed',
+          executablePath: '/usr/bin/chromium',
+          userDataDir: join(dir, 'verify-fail-closed'),
+          proxy: 'socks5://dead.invalid:1080',
+          verifyProxy: true,
+          debugPort: 19422,
+        },
+        adapter: createFakeAdapter(),
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_CONFIG' })
+
+    // verifyProxy: true with custom proxy-aware fetcher forwards parsed upstream proxy
+    let seenProxy: unknown
+    const proxyAwareDeck = createBrowserDeck({
+      lockDir: join(dir, 'locks-proxy-aware'),
+      exitIpOptions: {
+        endpoints: ['https://ip.example.test/ip'],
+        dnsLookup: async () => ['93.184.216.34'],
+        fetcher: async (_url, init) => {
+          seenProxy = init?.proxy
+          return { ok: true, status: 200, text: async () => '93.184.216.34' }
+        },
+      },
+    })
+    const verified = await proxyAwareDeck.launch({
+      launchOptions: {
+        profileId: 'verify-ok',
+        executablePath: '/usr/bin/chromium',
+        userDataDir: join(dir, 'verify-ok'),
+        proxy: 'http://alice:secret@203.0.113.10:8080',
+        verifyProxy: true,
+        debugPort: 19423,
+      },
+      adapter: createFakeAdapter(),
+    })
+    expect(seenProxy).toEqual({
+      protocol: 'http',
+      host: '203.0.113.10',
+      port: 8080,
+      username: 'alice',
+      password: 'secret',
+    })
+    await verified.session.stop()
+    await proxyAwareDeck.shutdownAll()
+    await deck.shutdownAll()
   })
 })

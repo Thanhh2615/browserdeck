@@ -26,9 +26,11 @@ describe('normalizeLockTargetKey', () => {
     expect(c).toBe(a)
     expect(normalizeLockTargetKey('C:\\', 'win32')).toBe('c:/')
     expect(normalizeLockTargetKey('c:/', 'win32')).toBe('c:/')
+    expect(normalizeLockTargetKey('C:\\Profiles\\sub\\..\\A\\', 'win32')).toBe('c:/profiles/a')
+    expect(normalizeLockTargetKey('C:\\Profiles\\.\\Alpha\\', 'win32')).toBe('c:/profiles/alpha')
   })
 
-  it('preserves case sensitivity on POSIX while normalizing trailing separators', () => {
+  it('preserves case sensitivity on POSIX while normalizing trailing separators and dot segments', () => {
     const upper = normalizeLockTargetKey('/var/profiles/Alpha/', 'linux')
     const lower = normalizeLockTargetKey('/var/profiles/alpha', 'linux')
 
@@ -36,6 +38,9 @@ describe('normalizeLockTargetKey', () => {
     expect(lower).toBe('/var/profiles/alpha')
     expect(upper).not.toBe(lower)
     expect(normalizeLockTargetKey('/var/profiles//Alpha///', 'darwin')).toBe('/var/profiles/Alpha')
+    expect(normalizeLockTargetKey('/var/profiles/sub/../Alpha/./', 'linux')).toBe(
+      '/var/profiles/Alpha',
+    )
     expect(normalizeLockTargetKey('/', 'linux')).toBe('/')
   })
 })
@@ -444,5 +449,62 @@ describe('acquireProfileLock', () => {
     })
     activeHandles.push(acquired)
     expect(acquired.ownerToken).not.toBe('dead-zero-timeout')
+  })
+
+  it('grants exclusive ownership to AT MOST ONE contender when multiple contenders race to reclaim a dead stale lock', async () => {
+    const lockDir = await createLockDir()
+
+    for (let round = 0; round < 8; round += 1) {
+      const targetKey = `/tmp/stale-race-round-${round}`
+      const seed = await acquireProfileLock(targetKey, { lockDir, heartbeatMs: 60_000 })
+      const lockFilePath = seed.lockFilePath
+      await seed.release()
+
+      const staleTime = Date.now() - 120_000
+      await writeFile(
+        lockFilePath,
+        JSON.stringify({
+          version: 1,
+          pid: 999_000 + round,
+          ownerToken: `dead-race-${round}`,
+          target: normalizeLockTargetKey(targetKey),
+          createdAt: staleTime,
+          updatedAt: staleTime,
+        }),
+        'utf8',
+      )
+
+      const contenders = Array.from({ length: 6 }, () =>
+        acquireProfileLock(targetKey, {
+          lockDir,
+          staleMs: 5_000,
+          heartbeatMs: 60_000,
+          timeoutMs: 120,
+          pollIntervalMs: 15,
+          isProcessAlive: (pid) => pid === process.pid,
+        }),
+      )
+
+      const settled = await Promise.allSettled(contenders)
+      const winners = settled
+        .filter((r): r is PromiseFulfilledResult<ProfileLockHandle> => r.status === 'fulfilled')
+        .map((r) => r.value)
+
+      for (const winner of winners) {
+        activeHandles.push(winner)
+      }
+
+      expect(winners).toHaveLength(1)
+      const winner = winners[0]
+      expect(winner).toBeDefined()
+      if (winner !== undefined) {
+        const onDisk = JSON.parse(await readFile(winner.lockFilePath, 'utf8')) as Record<
+          string,
+          unknown
+        >
+        expect(onDisk['ownerToken']).toBe(winner.ownerToken)
+        await winner.release()
+      }
+    }
   })
 })

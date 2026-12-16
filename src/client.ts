@@ -102,7 +102,10 @@ export class BrowserDeck {
       socks: this.#socksTunnelManager,
     })
 
-    // Wire global resource teardown onto ShutdownController (Fix #5).
+    // Wire global resource teardown onto ShutdownController: stop sessions first, then subsystems.
+    this.#shutdown.onShutdown(async () => {
+      await this.stopAll()
+    })
     this.#shutdown.onShutdown(async () => {
       await this.#httpTunnelRegistry.cleanupAll()
     })
@@ -166,7 +169,8 @@ export class BrowserDeck {
     config: BrowserSessionConfig<TBrowser, TPage>,
   ): StandardBrowserSession<TBrowser, TPage> {
     validateSessionConfig(config)
-    return new StandardBrowserSession(
+    const profileId = config.launchOptions.profileId
+    const created: StandardBrowserSession<TBrowser, TPage> = new StandardBrowserSession(
       {
         ...config,
         logger: config.logger ?? this.#logger,
@@ -180,8 +184,14 @@ export class BrowserDeck {
         argPolicy: this.#argPolicy,
         lockDir: this.#lockDir,
         stopSemaphore: this.#stopSemaphore,
+        onStopped: (): void => {
+          if (this.#sessions.get(profileId) === (created as unknown as StandardBrowserSession)) {
+            this.#sessions.delete(profileId)
+          }
+        },
       },
     )
+    return created
   }
 
   /** Creates, starts, and tracks a browser session, rolling back partial state on failure. */
@@ -241,9 +251,8 @@ export class BrowserDeck {
     ])
   }
 
-  /** Stops all active sessions and initiates global shutdown hooks, returning any hook errors. */
+  /** Initiates global shutdown (aborting in-flight launches, stopping sessions, and tearing down resources). */
   async shutdownAll(): Promise<readonly Error[]> {
-    await this.stopAll()
     return this.#shutdown.initiate()
   }
 }

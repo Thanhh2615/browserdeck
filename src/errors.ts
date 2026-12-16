@@ -1,5 +1,7 @@
 import { redactProxyCredentials } from './contracts/logger.js'
 
+const BROWSERDECK_ERROR_BRAND = Symbol.for('browserdeck.BrowserDeckError')
+
 /** Machine-readable error codes covering all BrowserDeck SDK phases. */
 export type BrowserDeckErrorCode =
   | 'INVALID_CONFIG'
@@ -70,8 +72,29 @@ function areDetailsUnchanged(
   return true
 }
 
+function hasBrowserDeckErrorBrand(value: unknown): value is BrowserDeckError {
+  return (
+    value instanceof Error &&
+    Reflect.get(value, BROWSERDECK_ERROR_BRAND) === true &&
+    typeof Reflect.get(value, 'code') === 'string'
+  )
+}
+
 /** Structured SDK error carrying an explicit machine-readable `code` and retryability flag. */
 export class BrowserDeckError extends Error {
+  static {
+    Object.defineProperty(BrowserDeckError.prototype, BROWSERDECK_ERROR_BRAND, {
+      value: true,
+      enumerable: false,
+      configurable: false,
+      writable: false,
+    })
+  }
+
+  static override [Symbol.hasInstance](value: unknown): boolean {
+    return hasBrowserDeckErrorBrand(value)
+  }
+
   readonly code: BrowserDeckErrorCode
   readonly profileId?: string | undefined
   readonly phase?: string | undefined
@@ -132,7 +155,7 @@ export class BrowserDeckError extends Error {
     fallbackCode: BrowserDeckErrorCode,
     options?: BrowserDeckErrorOptions,
   ): BrowserDeckError {
-    if (error instanceof BrowserDeckError) {
+    if (hasBrowserDeckErrorBrand(error)) {
       if (options === undefined) {
         return error
       }
@@ -178,5 +201,5 @@ export class BrowserDeckError extends Error {
 
 /** Type guard checking whether an unknown thrown value is a `BrowserDeckError`. */
 export function isBrowserDeckError(error: unknown): error is BrowserDeckError {
-  return error instanceof BrowserDeckError
+  return hasBrowserDeckErrorBrand(error)
 }

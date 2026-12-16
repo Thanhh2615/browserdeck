@@ -833,13 +833,13 @@ describe('PlaywrightCdpAdapter', () => {
       },
     })
 
-    // applyEmulation
+    // applyEmulation retains its CDP session until re-apply or page close (never wipes overrides on success)
     await adapter.applyEmulation(managed, { timezone: 'UTC', locale: 'en_US' })
     expect(cdp.send).toHaveBeenCalledWith('Emulation.setTimezoneOverride', { timezoneId: 'UTC' })
     expect(cdp.send).toHaveBeenCalledWith('Emulation.setLocaleOverride', { locale: 'en_US' })
-    expect(cdp.detach).toHaveBeenCalledTimes(1)
+    expect(cdp.detach).toHaveBeenCalledTimes(0)
 
-    // Page close cleans up proxy auth CDP session too
+    // Page close cleans up both proxy auth and emulation CDP sessions
     pageImpl.triggerClose()
     expect(cdp.detach).toHaveBeenCalledTimes(2)
 
@@ -1003,5 +1003,84 @@ describe('PlaywrightCdpAdapter', () => {
       (err: unknown) => err instanceof BrowserDeckError && err.code === 'ACTION_FAILED',
     )
     expect(failBundle.cdp.detach).toHaveBeenCalledTimes(1)
+  })
+
+  it('retains emulation CDP session across page lifetime, detaches prior on re-apply, and detaches on close or error', async () => {
+    const firstSession = createFakeCdpSession()
+    const secondSession = createFakeCdpSession()
+    const createdSessions = [firstSession, secondSession]
+    let sessionIdx = 0
+
+    const locatorStub = createFakeLocator([])
+    const newCDPSession = vi.fn(async () => {
+      const next = createdSessions[sessionIdx]
+      sessionIdx += 1
+      if (next === undefined) throw new Error('Unexpected extra CDP session')
+      return next.session
+    })
+    const context = {
+      newCDPSession,
+      pages: vi.fn(() => [] as Page[]),
+      newPage: vi.fn(),
+    } as unknown as BrowserContext
+    const pageImpl = new FakePageImpl(context, locatorStub)
+    const rawPage = pageImpl as unknown as Page
+    const managed = createManagedPage(rawPage)
+
+    const adapter = new PlaywrightCdpAdapter({ processManager: {} as ProcessManager })
+
+    // 1. Success: session stays attached (overrides remain active)
+    await adapter.applyEmulation(managed, { timezone: 'America/New_York', locale: 'en-US' })
+    expect(firstSession.detach).not.toHaveBeenCalled()
+
+    // 2. Re-apply (even via rawPage): prior session detaches, new session stays attached
+    await adapter.applyEmulation(rawPage as unknown as ReturnType<typeof createManagedPage>, {
+      timezone: 'Europe/Berlin',
+    })
+    expect(firstSession.detach).toHaveBeenCalledTimes(1)
+    expect(secondSession.detach).not.toHaveBeenCalled()
+
+    // 3. Page close detaches active emulation session once (and does not double-detach prior)
+    pageImpl.triggerClose()
+    expect(firstSession.detach).toHaveBeenCalledTimes(1)
+    expect(secondSession.detach).toHaveBeenCalledTimes(1)
+  })
+
+  it('unwraps ManagedPage identity in ActionExecutionTracker.forPage and resolves SmartLocator.waitFor detached/hidden when already absent', async () => {
+    const { page } = createFakePageBundle()
+    const managed = createManagedPage(page)
+
+    expect(ActionExecutionTracker.forPage(managed)).toBe(managed.actionMonitor)
+    expect(ActionExecutionTracker.forPage(page)).toBe(managed.actionMonitor)
+
+    const smartFromManaged = new SmartActions(managed)
+    const compatFromManaged = new CompatPageActions(managed)
+    await smartFromManaged.locator('#x').click()
+    await compatFromManaged.click('#y')
+    expect(managed.actionMonitor.getSnapshot().totalCompleted).toBe(2)
+
+    managed.dispose()
+    expect(ActionExecutionTracker.forPage(managed)).not.toBe(managed.actionMonitor)
+
+    // SmartLocator with fnFilters: waitFor detached/hidden resolves cleanly when no candidate matches
+    const nonMatchingHandle = createFakeElementHandle({ active: false })
+    const absentBundle = createFakePageBundle({ handles: [nonMatchingHandle] })
+    const absentSmart = new SmartActions(absentBundle.page)
+    const filteredAbsent = absentSmart
+      .locator('.modal')
+      .filter({ fn: (el) => (el as { active?: boolean }).active === true })
+
+    await expect(filteredAbsent.waitFor({ state: 'detached' })).resolves.toBeUndefined()
+    await expect(filteredAbsent.waitFor({ state: 'hidden' })).resolves.toBeUndefined()
+    expect(nonMatchingHandle.dispose).toHaveBeenCalledTimes(2)
+
+    // visible / attached still fail when no candidate matches
+    await expect(filteredAbsent.waitFor({ state: 'visible' })).rejects.toSatisfy(
+      (err: unknown) => err instanceof BrowserDeckError && err.code === 'ACTION_FAILED',
+    )
+    await expect(filteredAbsent.waitFor({ state: 'attached' })).rejects.toSatisfy(
+      (err: unknown) => err instanceof BrowserDeckError && err.code === 'ACTION_FAILED',
+    )
+    expect(nonMatchingHandle.dispose).toHaveBeenCalledTimes(4)
   })
 })

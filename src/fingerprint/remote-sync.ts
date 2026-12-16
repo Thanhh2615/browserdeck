@@ -231,6 +231,11 @@ export class RemoteSyncStrategy implements LaunchStrategy {
     return args
   }
 
+  /** Evicts cached synced remote profile payload for the stopped profile. */
+  async afterStop(ctx: LaunchStrategyContext): Promise<void> {
+    this.#syncedByProfile.delete(ctx.launchOptions.profileId)
+  }
+
   /**
    * Synchronizes a profile with the remote adapter using in-flight deduplication,
    * failure backoff, 404 recreate + single retry, and bidirectional version alignment.

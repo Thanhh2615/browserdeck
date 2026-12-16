@@ -274,25 +274,37 @@ export class SmartLocator {
 
   async waitFor(options?: SmartWaitForOptions): Promise<void> {
     const pwOpts = compactOptions(options)
-    await this.#dispatch(
-      'smart.waitFor',
-      (loc) => (pwOpts !== undefined ? loc.waitFor(pwOpts) : loc.waitFor()),
-      async (handle, matchedIndex) => {
-        const state = options?.state ?? 'visible'
-        if (state === 'attached') {
-          return
+    await this.#track('smart.waitFor', async () => {
+      if (this.#fnFilters.length === 0) {
+        await (pwOpts !== undefined ? this.#locator.waitFor(pwOpts) : this.#locator.waitFor())
+        return
+      }
+      const state = options?.state ?? 'visible'
+      const handles = await this.#locator.elementHandles()
+      try {
+        const matched = await this.#pickMatchingHandle(handles)
+        if (matched === undefined) {
+          if (state === 'detached' || state === 'hidden') return
+          throw new BrowserDeckError(
+            'ACTION_FAILED',
+            `No candidate matched SmartLocator filters for "${this.#label}"`,
+            { phase: 'smart-locator', details: { target: this.#label } },
+          )
         }
+        if (state === 'attached') return
         if (state === 'detached') {
-          const nthLocator = this.#locator.nth(matchedIndex)
+          const nthLocator = this.#locator.nth(matched.index)
           await (pwOpts !== undefined ? nthLocator.waitFor(pwOpts) : nthLocator.waitFor())
           return
         }
         const stateOpts = options?.timeout !== undefined ? { timeout: options.timeout } : undefined
         await (stateOpts !== undefined
-          ? handle.waitForElementState(state, stateOpts)
-          : handle.waitForElementState(state))
-      },
-    )
+          ? matched.handle.waitForElementState(state, stateOpts)
+          : matched.handle.waitForElementState(state))
+      } finally {
+        await Promise.allSettled(handles.map((handle) => handle.dispose()))
+      }
+    })
   }
 
   /** Evaluates a typed JavaScript function against the resolved node (never accepts strings). */

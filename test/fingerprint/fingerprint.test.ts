@@ -485,6 +485,50 @@ describe('ExtendedParamsStrategy', () => {
     }
     expect(() => new ExtendedParamsStrategy({ fingerprint: mismatched })).toThrow()
   })
+
+  it('evicts cached per-profile prepared state in afterStop(ctx) without affecting other profiles', async () => {
+    const dirA = await createTempDir()
+    const dirB = await createTempDir()
+    const exitIpResolver = new ExitIpResolver({
+      endpoints: ['https://ip.example.com/ip'],
+      geoEndpoints: ['https://geo.example.com/{ip}'],
+      fetcher: vi.fn<ExitIpFetcher>(async (url) => {
+        if (url.includes('geo.example.com')) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({ ip: '93.184.216.34', timezone: 'America/Chicago' }),
+          }
+        }
+        return { ok: true, status: 200, text: async () => '93.184.216.34' }
+      }),
+      dnsLookup: vi.fn(async () => ['93.184.216.34']),
+    })
+
+    const strategy = new ExtendedParamsStrategy({ os: 'linux', seed: 'evict-seed', exitIpResolver })
+    const ctxA = createLaunchContext(dirA, { profileId: 'prof-evict-a' })
+    const ctxB = createLaunchContext(dirB, { profileId: 'prof-evict-b' })
+
+    await strategy.beforeMake(ctxA)
+    await strategy.beforeMake(ctxB)
+
+    const decodeExt = (args: readonly string[]): Record<string, unknown> => {
+      const arg = args.find((a) => a.startsWith('--extended-parameters=')) ?? ''
+      return JSON.parse(
+        Buffer.from(arg.slice('--extended-parameters='.length), 'base64').toString('utf8'),
+      ) as Record<string, unknown>
+    }
+
+    expect(decodeExt(strategy.buildArgs(ctxA))['exitIp']).toBe('93.184.216.34')
+    expect(decodeExt(strategy.buildArgs(ctxB))['exitIp']).toBe('93.184.216.34')
+
+    expect(typeof strategy.afterStop).toBe('function')
+    await strategy.afterStop(ctxA)
+
+    // Profile A's prepared entry is evicted; Profile B's remains intact
+    expect(decodeExt(strategy.buildArgs(ctxA))['exitIp']).toBeUndefined()
+    expect(decodeExt(strategy.buildArgs(ctxB))['exitIp']).toBe('93.184.216.34')
+  })
 })
 
 describe('RemoteSyncStrategy', () => {
@@ -977,5 +1021,35 @@ describe('RemoteSyncStrategy', () => {
     expect(persisted['version']).toBe(3)
     expect(logger.warn).toHaveBeenCalled()
     assertNoSecretsInLogs(logger, ['SuperSecret99', 'alice'])
+  })
+
+  it('evicts cached per-profile synced payload in afterStop(ctx) without affecting other profiles', async () => {
+    const dirA = await createTempDir()
+    const dirB = await createTempDir()
+    const strategy = new RemoteSyncStrategy({
+      remoteAdapter: {
+        fetchProfile: vi.fn(async (profileId) => ({
+          profileId,
+          version: 1,
+          fingerprint: { userAgent: `CustomAgent/${profileId}` },
+        })),
+        createProfile: vi.fn(async (p) => p),
+        updateProfile: vi.fn(async (p) => p),
+      },
+    })
+
+    const ctxA = createLaunchContext(dirA, { profileId: 'sync-evict-a' })
+    const ctxB = createLaunchContext(dirB, { profileId: 'sync-evict-b' })
+
+    await strategy.beforeMake(ctxA)
+    await strategy.beforeMake(ctxB)
+    expect(strategy.buildArgs(ctxA)).toContain('--user-agent=CustomAgent/sync-evict-a')
+    expect(strategy.buildArgs(ctxB)).toContain('--user-agent=CustomAgent/sync-evict-b')
+
+    expect(typeof strategy.afterStop).toBe('function')
+    await strategy.afterStop(ctxA)
+
+    expect(strategy.buildArgs(ctxA)).not.toContain('--user-agent=CustomAgent/sync-evict-a')
+    expect(strategy.buildArgs(ctxB)).toContain('--user-agent=CustomAgent/sync-evict-b')
   })
 })

@@ -74,6 +74,9 @@ export const DEFAULT_ALLOWED_EXECUTABLES: readonly string[] = Object.freeze([
   'opera',
   'opera.exe',
   'google-chrome',
+  'google chrome',
+  'brave browser',
+  'microsoft edge',
   'chromium-browser',
   'electron',
   'electron.exe',
@@ -144,20 +147,36 @@ function parseWmicCsvOutput(stdout: string): readonly ProcessEntry[] {
   return entries
 }
 
-function parsePosixPsOutput(stdout: string): readonly ProcessEntry[] {
+const MACOS_APP_EXECUTABLE_PATTERN =
+  /^(\/(?:(?!\s+\/|\s+-)[^\r\n])*?\.app\/Contents\/MacOS\/(.+?))(?=\s+-|\s+(?:about:|https?:\/\/|chrome:|file:)|$)/i
+
+function extractPosixExecutable(commandLine: string): string {
+  const quoted = /^"([^"]+)"|^'([^']+)'/.exec(commandLine)
+  const quotedPath = quoted?.[1] ?? quoted?.[2]
+  if (quotedPath !== undefined && quotedPath.length > 0) {
+    return normalizeExecutableName(quotedPath)
+  }
+  const macAppMatch = MACOS_APP_EXECUTABLE_PATTERN.exec(commandLine)
+  if (macAppMatch?.[2] !== undefined && macAppMatch[2].trim().length > 0) {
+    return normalizeExecutableName(macAppMatch[2])
+  }
+  const firstToken = /^(\S+)/.exec(commandLine)?.[1] ?? ''
+  return normalizeExecutableName(firstToken)
+}
+
+/** Parses `ps -eo pid=,args=` output into normalized `ProcessEntry` records (including macOS `.app` paths). */
+export function parsePosixPsOutput(stdout: string): readonly ProcessEntry[] {
   const entries: ProcessEntry[] = []
   for (const line of stdout.split(/\r?\n/)) {
-    const match = /^(\d+)\s+(\S+)\s+(.*)$/.exec(line.trim())
-    if (match?.[1] === undefined || match[2] === undefined || match[3] === undefined) {
+    const match = /^(\d+)\s+(.+)$/.exec(line.trim())
+    if (match?.[1] === undefined || match[2] === undefined) {
       continue
     }
     const pid = Number.parseInt(match[1], 10)
-    if (Number.isInteger(pid) && pid > 0) {
-      entries.push({
-        pid,
-        executableName: normalizeExecutableName(match[2]),
-        commandLine: match[3].trim(),
-      })
+    const commandLine = match[2].trim()
+    const executableName = extractPosixExecutable(commandLine)
+    if (Number.isInteger(pid) && pid > 0 && executableName.length > 0) {
+      entries.push({ pid, executableName, commandLine })
     }
   }
   return entries
@@ -167,7 +186,7 @@ async function queryProcessesWindows(): Promise<readonly ProcessEntry[]> {
   const script = [
     "$ErrorActionPreference='Stop'",
     'Get-CimInstance Win32_Process -OperationTimeoutSec 10 |',
-    "  Where-Object { $_.CommandLine -like '*--user-data-dir=*' } |",
+    "  Where-Object { $_.CommandLine -like '*--user-data-dir*' } |",
     "  ForEach-Object { $_.ProcessId.ToString() + '|' + $_.Name + '|' + $_.CommandLine }",
   ].join('\n')
   const encoded = Buffer.from(script, 'utf16le').toString('base64')
@@ -188,7 +207,7 @@ async function queryProcessesWindows(): Promise<readonly ProcessEntry[]> {
     return parseWindowsPipeOutput(stdout)
   } catch {
     try {
-      const wmicArgs = ['process', 'where', "CommandLine like '%--user-data-dir=%'", 'get', 'CommandLine,Name,ProcessId', '/format:csv']
+      const wmicArgs = ['process', 'where', "CommandLine like '%--user-data-dir%'", 'get', 'CommandLine,Name,ProcessId', '/format:csv']
       const { stdout } = await execFileAsync('wmic', wmicArgs, execOpts)
       return parseWmicCsvOutput(stdout)
     } catch {
@@ -199,7 +218,7 @@ async function queryProcessesWindows(): Promise<readonly ProcessEntry[]> {
 
 async function queryProcessesPosix(): Promise<readonly ProcessEntry[]> {
   try {
-    const { stdout } = await execFileAsync('ps', ['-eo', 'pid=,comm=,args='], {
+    const { stdout } = await execFileAsync('ps', ['-eo', 'pid=,args='], {
       shell: false,
       encoding: 'utf8',
       timeout: DEFAULT_QUERY_TIMEOUT_MS,

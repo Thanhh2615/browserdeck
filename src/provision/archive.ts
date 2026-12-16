@@ -259,6 +259,10 @@ function parseAndValidateEntries(
   const entries: ValidatedZipEntry[] = []
   const seenFiles = new Set<string>()
   const seenDirs = new Set<string>()
+  const impliedDirs = new Set<string>()
+  const toKey = (filePath: string): string =>
+    process.platform === 'win32' ? filePath.toLowerCase() : filePath
+  const rootKey = toKey(resolvedRoot)
   let declaredTotalBytes = 0
   let offset = cdOffset
 
@@ -304,13 +308,29 @@ function parseAndValidateEntries(
 
     const dataOffset = resolveLocalDataOffset(archive, localHeaderOffset, cdOffset, compressedSize, rawName)
     if (targetPath !== null) {
-      const key = process.platform === 'win32' ? targetPath.toLowerCase() : targetPath
-      if ((isDirectory && seenFiles.has(key)) || (!isDirectory && seenDirs.has(key))) {
-        throw archiveErr('Conflicting file and directory ZIP entries', { entry: rawName })
+      let ancestor = dirname(targetPath)
+      while (toKey(ancestor) !== rootKey && ancestor !== dirname(ancestor)) {
+        const ancestorKey = toKey(ancestor)
+        if (seenFiles.has(ancestorKey)) {
+          throw archiveErr('ZIP entry conflicts with an existing file ancestor', { entry: rawName })
+        }
+        impliedDirs.add(ancestorKey)
+        ancestor = dirname(ancestor)
       }
+
+      const key = toKey(targetPath)
       if (isDirectory) {
+        if (seenFiles.has(key)) {
+          throw archiveErr('Conflicting file and directory ZIP entries', { entry: rawName })
+        }
         seenDirs.add(key)
       } else {
+        if (seenFiles.has(key)) {
+          throw archiveErr('Duplicate file entry in ZIP archive', { entry: rawName })
+        }
+        if (seenDirs.has(key) || impliedDirs.has(key)) {
+          throw archiveErr('Conflicting file and directory ZIP entries', { entry: rawName })
+        }
         seenFiles.add(key)
       }
       entries.push({
@@ -341,11 +361,18 @@ function decodeEntryPayload(archive: Buffer, entry: ValidatedZipEntry, maxAllowe
     output = compressed
   } else {
     try {
-      output = inflateRawSync(compressed, { maxOutputLength: maxAllowedBytes })
+      output = inflateRawSync(compressed, { maxOutputLength: Math.max(1, maxAllowedBytes) })
     } catch (error: unknown) {
       throw BrowserDeckError.wrap(error, 'ARCHIVE_SECURITY_ERROR', {
         phase: 'archive-extract',
         details: { entry: entry.rawName },
+      })
+    }
+    if (output.length > maxAllowedBytes) {
+      throw archiveErr('Inflated ZIP entry exceeds extraction byte limit', {
+        entry: entry.rawName,
+        actual: output.length,
+        maxAllowedBytes,
       })
     }
   }
@@ -407,30 +434,37 @@ export async function extractArchiveSafely(
     maxEntryBytes,
   })
 
-  await mkdir(resolvedRoot, { recursive: true })
   const extractedFiles: string[] = []
   let totalBytes = 0
 
-  for (const entry of entries) {
-    if (entry.isDirectory) {
-      await mkdir(entry.targetPath, { recursive: true })
-      continue
-    }
-
-    const entryBudget = Math.min(maxEntryBytes, maxTotalBytes - totalBytes)
-    const payload = decodeEntryPayload(archive, entry, entryBudget)
-    totalBytes += payload.length
-
-    await mkdir(dirname(entry.targetPath), { recursive: true })
-    await writeFile(entry.targetPath, payload)
-
-    if (process.platform !== 'win32') {
-      const unixPerms = (entry.externalFileAttributes >>> 16) & UNIX_PERMS_MASK
-      if ((unixPerms & 0o111) !== 0) {
-        await chmod(entry.targetPath, unixPerms)
+  try {
+    await mkdir(resolvedRoot, { recursive: true })
+    for (const entry of entries) {
+      if (entry.isDirectory) {
+        await mkdir(entry.targetPath, { recursive: true })
+        continue
       }
+
+      const entryBudget = Math.min(maxEntryBytes, maxTotalBytes - totalBytes)
+      const payload = decodeEntryPayload(archive, entry, entryBudget)
+      totalBytes += payload.length
+
+      await mkdir(dirname(entry.targetPath), { recursive: true })
+      await writeFile(entry.targetPath, payload)
+
+      if (process.platform !== 'win32') {
+        const unixPerms = (entry.externalFileAttributes >>> 16) & UNIX_PERMS_MASK
+        if ((unixPerms & 0o111) !== 0) {
+          await chmod(entry.targetPath, unixPerms)
+        }
+      }
+      extractedFiles.push(entry.targetPath)
     }
-    extractedFiles.push(entry.targetPath)
+  } catch (error: unknown) {
+    throw BrowserDeckError.wrap(error, 'ARCHIVE_SECURITY_ERROR', {
+      phase: 'archive-extract',
+      details: { archivePath, targetDir },
+    })
   }
 
   return { extractedFiles, totalBytes }

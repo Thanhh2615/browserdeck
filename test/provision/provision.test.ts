@@ -325,6 +325,71 @@ describe('browserdeck/provision archive integrity and zip security', () => {
       code: 'ARCHIVE_SECURITY_ERROR',
     })
   })
+
+  it('rejects duplicate file entries and file-as-ancestor conflicts pre-flight with 0 files written, and allows 0-byte deflated entry at exact maxTotalBytes', async () => {
+    const dir = await makeTempDir()
+
+    // 1. Duplicate file entry rejected pre-flight with zero writes
+    const dupZip = join(dir, 'dup.zip')
+    const dupOut = join(dir, 'dup-out')
+    await writeFile(
+      dupZip,
+      buildTestZip([
+        { name: 'innocent.txt', content: 'none' },
+        { name: 'same.txt', content: 'first' },
+        { name: 'same.txt', content: 'second' },
+      ]),
+    )
+    await expect(extractArchiveSafely(dupZip, dupOut)).rejects.toMatchObject({
+      code: 'ARCHIVE_SECURITY_ERROR',
+    })
+    await expect(stat(join(dupOut, 'innocent.txt'))).rejects.toThrow()
+
+    // 2. File-as-ancestor conflict (file 'a' followed by 'a/b.txt') rejected pre-flight with zero writes
+    const ancestorForwardZip = join(dir, 'ancestor-fwd.zip')
+    const ancestorForwardOut = join(dir, 'ancestor-fwd-out')
+    await writeFile(
+      ancestorForwardZip,
+      buildTestZip([
+        { name: 'a', content: 'i am a file' },
+        { name: 'a/b.txt', content: 'child under file' },
+      ]),
+    )
+    await expect(extractArchiveSafely(ancestorForwardZip, ancestorForwardOut)).rejects.toMatchObject({
+      code: 'ARCHIVE_SECURITY_ERROR',
+    })
+    await expect(stat(join(ancestorForwardOut, 'a'))).rejects.toThrow()
+
+    // 3. Reverse file-as-ancestor conflict ('a/b.txt' followed by file 'a') rejected pre-flight with zero writes
+    const ancestorRevZip = join(dir, 'ancestor-rev.zip')
+    const ancestorRevOut = join(dir, 'ancestor-rev-out')
+    await writeFile(
+      ancestorRevZip,
+      buildTestZip([
+        { name: 'a/b.txt', content: 'child first' },
+        { name: 'a', content: 'conflicting file' },
+      ]),
+    )
+    await expect(extractArchiveSafely(ancestorRevZip, ancestorRevOut)).rejects.toMatchObject({
+      code: 'ARCHIVE_SECURITY_ERROR',
+    })
+    await expect(stat(join(ancestorRevOut, 'a', 'b.txt'))).rejects.toThrow()
+
+    // 4. Valid 0-byte deflated entry when entryBudget === 0 (exact maxTotalBytes reached) succeeds
+    const zeroDeflateZip = join(dir, 'zero-deflate.zip')
+    const zeroDeflateOut = join(dir, 'zero-deflate-out')
+    await writeFile(
+      zeroDeflateZip,
+      buildTestZip([
+        { name: 'full.bin', content: '1234567890', compress: true },
+        { name: 'empty.txt', content: '', compress: true },
+      ]),
+    )
+    const extracted = await extractArchiveSafely(zeroDeflateZip, zeroDeflateOut, { maxTotalBytes: 10 })
+    expect(extracted.totalBytes).toBe(10)
+    expect(extracted.extractedFiles).toHaveLength(2)
+    expect(await readFile(join(zeroDeflateOut, 'empty.txt'), 'utf8')).toBe('')
+  })
 })
 
 describe('BinaryProvisioner and ExtensionProvisioner', () => {
@@ -636,15 +701,17 @@ describe('BinaryProvisioner and ExtensionProvisioner', () => {
     expect(forced.installed).toBe(true)
     expect(flakyCalls).toBe(3)
 
-    // Unsafe spec.id rejected before network or disk touch
-    await expect(
-      binProv.ensureInstalled({
-        id: '../escape',
-        version: '1.0.0',
-        url: `${baseUrl}/v1.zip`,
-        sha512: sha512Hex(v1Zip),
-      }),
-    ).rejects.toMatchObject({ code: 'INVALID_CONFIG' })
+    // Unsafe spec.id and reserved dot-prefixed IDs rejected before network or disk touch
+    for (const forbiddenId of ['../escape', '.locks', '.staging', '.hidden']) {
+      await expect(
+        binProv.ensureInstalled({
+          id: forbiddenId,
+          version: '1.0.0',
+          url: `${baseUrl}/v1.zip`,
+          sha512: sha512Hex(v1Zip),
+        }),
+      ).rejects.toMatchObject({ code: 'INVALID_CONFIG' })
+    }
 
     // ExtensionProvisioner with requireManifest: false permits archive without manifest.json
     const extProv = new ExtensionProvisioner({ installRoot: root })

@@ -571,4 +571,36 @@ describe('ProviderRegistry and BrowserDeck facade', () => {
     expect(errors).toEqual([])
     expect(deck.shutdown.isShuttingDown).toBe(true)
   })
+
+  it('evicts a session from BrowserDeck tracking when session.stop() is called directly', async () => {
+    const deck = createBrowserDeck()
+    const closeSpy = vi.fn(async () => undefined)
+    const { session } = await deck.launch({
+      launchOptions: {
+        profileId: 'direct-stop-prof',
+        executablePath: '/usr/bin/chromium',
+        userDataDir: '/tmp/browserdeck-direct-stop-prof',
+        debugPort: 19450,
+      },
+      adapter: {
+        name: 'mock',
+        async launch(config) {
+          return { browser: { id: config.profileId }, debugPort: config.debugPort }
+        },
+        async acquirePage() {
+          return { id: 'p1' }
+        },
+        close: closeSpy,
+      },
+    })
+
+    await session.stop()
+    expect(closeSpy).toHaveBeenCalledTimes(1)
+
+    const stopSpy = vi.spyOn(session, 'stop')
+    await deck.stop('direct-stop-prof')
+    await deck.stopAll()
+    expect(stopSpy).not.toHaveBeenCalled()
+    await deck.shutdownAll()
+  })
 })

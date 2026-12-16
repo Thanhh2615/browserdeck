@@ -2,17 +2,11 @@ import { lookup as dnsLookupAll } from 'node:dns/promises'
 import { isIP, isIPv4, isIPv6 } from 'node:net'
 import { NOOP_LOGGER, redactProxyCredentials } from '../contracts/logger.js'
 import type { Logger } from '../contracts/logger.js'
+import type { ParsedProxy } from '../contracts/types.js'
 import { BrowserDeckError } from '../errors.js'
 
-const DEFAULT_EXIT_IP_ENDPOINTS: readonly string[] = [
-  'https://api.ipify.org',
-  'https://api.ip.sb/ip',
-  'https://www.cloudflare.com/cdn-cgi/trace',
-]
-const DEFAULT_GEO_ENDPOINTS: readonly string[] = [
-  'https://ipwho.is/{ip}',
-  'https://api.ip.sb/geoip/{ip}',
-]
+const DEFAULT_EXIT_IP_ENDPOINTS: readonly string[] = ['https://api.ipify.org', 'https://api.ip.sb/ip', 'https://www.cloudflare.com/cdn-cgi/trace']
+const DEFAULT_GEO_ENDPOINTS: readonly string[] = ['https://ipwho.is/{ip}', 'https://api.ip.sb/geoip/{ip}']
 const DEFAULT_TTL_MS = 60_000
 const DEFAULT_STALE_TTL_MS = 300_000
 const DEFAULT_MAX_CACHE_SIZE = 500
@@ -35,7 +29,11 @@ export interface ExitIpGeoInfo {
 /** Pluggable fetch function used by `ExitIpResolver` to query endpoints. */
 export type ExitIpFetcher = (
   url: string,
-  init?: { readonly signal?: AbortSignal; readonly timeoutMs?: number },
+  init?: {
+    readonly signal?: AbortSignal | undefined
+    readonly timeoutMs?: number | undefined
+    readonly proxy?: ParsedProxy | undefined
+  },
 ) => Promise<{ readonly ok: boolean; readonly status: number; readonly text: () => Promise<string> }>
 
 /** Pluggable DNS lookup function returning resolved IP addresses for a hostname. */
@@ -64,6 +62,12 @@ type CacheEntry =
   | { readonly kind: 'ip'; readonly value: string; readonly storedAt: number }
   | { readonly kind: 'geo'; readonly value: ExitIpGeoInfo; readonly storedAt: number }
 
+interface InFlightEntry<T> {
+  readonly promise: Promise<T>
+  readonly controller: AbortController
+  waiters: number
+}
+
 function unwrapBrackets(host: string): string {
   const trimmed = host.trim()
   return trimmed.startsWith('[') && trimmed.endsWith(']') ? trimmed.slice(1, -1) : trimmed
@@ -77,16 +81,10 @@ function normalizeIpCandidate(raw: string): string {
 
 function isPrivateOrReservedIpv4Octets(a: number, b: number, c: number): boolean {
   return (
-    a === 0 ||
-    a === 10 ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    a === 127 ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 0 && (c === 0 || c === 2)) ||
-    (a === 192 && b === 168) ||
-    (a === 198 && (b === 18 || b === 19)) ||
-    a >= 224
+    a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
+    (a === 192 && b === 0 && (c === 0 || c === 2)) || (a === 198 && (b === 18 || b === 19))
   )
 }
 
@@ -129,13 +127,9 @@ export function isPrivateOrReservedIp(ip: string): boolean {
       : false
   }
   if (!isIPv6(normalized)) return false
-  const [g0, g1, g2, g3, g4, g5, g6, g7] = expandIpv6Hextets(normalized) ?? []
-  if (
-    g0 === undefined || g1 === undefined || g2 === undefined || g3 === undefined ||
-    g4 === undefined || g5 === undefined || g6 === undefined || g7 === undefined
-  ) {
-    return false
-  }
+  const hextets = expandIpv6Hextets(normalized)
+  if (hextets === undefined) return false
+  const [g0 = 0, g1 = 0, g2 = 0, g3 = 0, g4 = 0, g5 = 0, g6 = 0, g7 = 0] = hextets
   const prefixZero = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0
   if (prefixZero && g5 === 0) {
     return g6 === 0 && g7 <= 1 ? true : isPrivateOrReservedIpv4Octets(g6 >> 8, g6 & 0xff, g7 >> 8)
@@ -153,29 +147,24 @@ async function defaultDnsLookup(hostname: string): Promise<readonly string[]> {
 
 async function defaultFetcher(
   url: string,
-  init?: { readonly signal?: AbortSignal; readonly timeoutMs?: number },
+  init?: {
+    readonly signal?: AbortSignal | undefined
+    readonly timeoutMs?: number | undefined
+    readonly proxy?: ParsedProxy | undefined
+  },
 ): Promise<{ readonly ok: boolean; readonly status: number; readonly text: () => Promise<string> }> {
   const signals: AbortSignal[] = []
   if (init?.signal !== undefined) signals.push(init.signal)
-  if (init?.timeoutMs !== undefined && init.timeoutMs > 0) {
-    signals.push(AbortSignal.timeout(init.timeoutMs))
-  }
-  const signal =
-    signals.length === 0 ? undefined : signals.length === 1 ? signals[0] : AbortSignal.any(signals)
-  const response = await fetch(
-    url,
-    signal !== undefined ? { signal, redirect: 'error' } : { redirect: 'error' },
-  )
+  if (init?.timeoutMs !== undefined && init.timeoutMs > 0) signals.push(AbortSignal.timeout(init.timeoutMs))
+  const signal = signals.length === 0 ? undefined : signals.length === 1 ? signals[0] : AbortSignal.any(signals)
+  const response = await fetch(url, signal !== undefined ? { signal, redirect: 'error' } : { redirect: 'error' })
   return { ok: response.ok, status: response.status, text: () => response.text() }
 }
 
 function assertNotAborted(signal: AbortSignal | undefined): void {
   if (!signal?.aborted) return
   if (signal.reason instanceof Error) throw signal.reason
-  throw new BrowserDeckError('EXIT_IP_FAILED', 'Exit IP operation aborted', {
-    retryable: false,
-    cause: signal.reason,
-  })
+  throw new BrowserDeckError('EXIT_IP_FAILED', 'Exit IP operation aborted', { retryable: false, cause: signal.reason })
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -244,19 +233,13 @@ function parseGeoResponse(body: string, fallbackIp: string): ExitIpGeoInfo | und
   const latitude = asFiniteNumber(raw['latitude']) ?? asFiniteNumber(raw['lat'])
   const longitude = asFiniteNumber(raw['longitude']) ?? asFiniteNumber(raw['lon'])
 
-  if ([country, countryCode, region, city, timezone, isp, org, latitude, longitude].every((v) => v === undefined)) {
-    return undefined
-  }
+  if ([country, countryCode, region, city, timezone, isp, org, latitude, longitude].every((v) => v === undefined)) return undefined
   return {
     ip: resolvedIp,
-    ...(country !== undefined ? { country } : {}),
-    ...(countryCode !== undefined ? { countryCode } : {}),
-    ...(region !== undefined ? { region } : {}),
-    ...(city !== undefined ? { city } : {}),
-    ...(timezone !== undefined ? { timezone } : {}),
-    ...(isp !== undefined ? { isp } : {}),
-    ...(org !== undefined ? { org } : {}),
-    ...(latitude !== undefined ? { latitude } : {}),
+    ...(country !== undefined ? { country } : {}), ...(countryCode !== undefined ? { countryCode } : {}),
+    ...(region !== undefined ? { region } : {}), ...(city !== undefined ? { city } : {}),
+    ...(timezone !== undefined ? { timezone } : {}), ...(isp !== undefined ? { isp } : {}),
+    ...(org !== undefined ? { org } : {}), ...(latitude !== undefined ? { latitude } : {}),
     ...(longitude !== undefined ? { longitude } : {}),
   }
 }
@@ -282,9 +265,10 @@ function validateNonNegative(value: number, name: string): number {
  */
 export class ExitIpResolver {
   readonly #cfg: ResolvedConfig
+  readonly #hasCustomFetcher: boolean
   readonly #cache = new Map<string, CacheEntry>()
-  readonly #inFlightIp = new Map<string, Promise<string>>()
-  readonly #inFlightGeo = new Map<string, Promise<ExitIpGeoInfo>>()
+  readonly #inFlightIp = new Map<string, InFlightEntry<string>>()
+  readonly #inFlightGeo = new Map<string, InFlightEntry<ExitIpGeoInfo>>()
   #cacheGeneration = 0
 
   constructor(options: ExitIpResolverOptions = {}) {
@@ -293,14 +277,13 @@ export class ExitIpResolver {
     if (endpoints.length === 0 || geoEndpoints.length === 0) {
       throw new BrowserDeckError('INVALID_CONFIG', 'Exit IP and geo endpoint lists must be non-empty')
     }
+    this.#hasCustomFetcher = options.fetcher !== undefined
     this.#cfg = {
       endpoints: [...endpoints],
       geoEndpoints: [...geoEndpoints],
       ttlMs: validateNonNegative(options.ttlMs ?? DEFAULT_TTL_MS, 'ttlMs'),
       staleTtlMs: validateNonNegative(options.staleTtlMs ?? DEFAULT_STALE_TTL_MS, 'staleTtlMs'),
-      maxCacheSize: Math.floor(
-        validateNonNegative(options.maxCacheSize ?? DEFAULT_MAX_CACHE_SIZE, 'maxCacheSize'),
-      ),
+      maxCacheSize: Math.floor(validateNonNegative(options.maxCacheSize ?? DEFAULT_MAX_CACHE_SIZE, 'maxCacheSize')),
       timeoutMs: validateNonNegative(options.timeoutMs ?? DEFAULT_TIMEOUT_MS, 'timeoutMs'),
       allowHttp: options.allowHttp ?? false,
       allowPrivateIp: options.allowPrivateIp ?? false,
@@ -316,31 +299,34 @@ export class ExitIpResolver {
     readonly cacheKey?: string
     readonly useCache?: boolean
     readonly signal?: AbortSignal
+    readonly proxy?: ParsedProxy | undefined
   }): Promise<string> {
     assertNotAborted(options?.signal)
+    if (options?.proxy !== undefined && !this.#hasCustomFetcher) {
+      throw new BrowserDeckError(
+        'INVALID_CONFIG',
+        'Proxy exit-IP verification requires a proxy-aware ExitIpResolver fetcher',
+      )
+    }
     const cacheKey = options?.cacheKey ?? 'default'
     const key = `ip:${cacheKey}`
     const cached = (options?.useCache ?? true) ? this.#readCacheEntry(key) : undefined
-    const load = (sig: AbortSignal | undefined): Promise<string> =>
+    const load = (sig: AbortSignal): Promise<string> =>
       this.#fetchFromEndpoints(
-        this.#cfg.endpoints,
-        extractExitIpFromBody,
-        sig,
-        'Failed to resolve exit IP from all endpoints',
+        this.#cfg.endpoints, extractExitIpFromBody, sig,
+        'Failed to resolve exit IP from all endpoints', options?.proxy,
       )
     const wrap = (value: string): CacheEntry => ({ kind: 'ip', value, storedAt: this.#cfg.now() })
 
     if (cached?.kind === 'ip') {
       if (cached.state === 'stale') {
         this.#refreshInBackground(key, this.#inFlightIp, { cacheKey }, () =>
-          this.#fetchDeduped(this.#inFlightIp, key, true, wrap, () => load(undefined)),
+          this.#fetchDeduped(this.#inFlightIp, key, true, wrap, load, undefined),
         )
       }
       return cached.value
     }
-    return this.#fetchDeduped(this.#inFlightIp, key, options?.useCache ?? true, wrap, () =>
-      load(options?.signal),
-    )
+    return this.#fetchDeduped(this.#inFlightIp, key, options?.useCache ?? true, wrap, load, options?.signal)
   }
 
   /** Looks up geographic metadata for a public IP address with SSRF validation and SWR caching. */
@@ -354,39 +340,25 @@ export class ExitIpResolver {
       throw new BrowserDeckError('INVALID_CONFIG', `Invalid IP address for geo lookup: ${ip}`)
     }
     if (!this.#cfg.allowPrivateIp && isPrivateOrReservedIp(normalizedIp)) {
-      throw new BrowserDeckError(
-        'SSRF_BLOCKED',
-        `Refusing geo lookup for private or reserved IP address: ${normalizedIp}`,
-      )
+      throw new BrowserDeckError('SSRF_BLOCKED', `Refusing geo lookup for private or reserved IP address: ${normalizedIp}`)
     }
 
     const key = `geo:${normalizedIp}`
     const cached = (options?.useCache ?? true) ? this.#readCacheEntry(key) : undefined
     const urls = this.#cfg.geoEndpoints.map((t) => buildGeoEndpointUrl(t, normalizedIp))
-    const load = (sig: AbortSignal | undefined): Promise<ExitIpGeoInfo> =>
-      this.#fetchFromEndpoints(
-        urls,
-        (body) => parseGeoResponse(body, normalizedIp),
-        sig,
-        `Failed to look up geo info for IP ${normalizedIp}`,
-      )
-    const wrap = (value: ExitIpGeoInfo): CacheEntry => ({
-      kind: 'geo',
-      value,
-      storedAt: this.#cfg.now(),
-    })
+    const load = (sig: AbortSignal): Promise<ExitIpGeoInfo> =>
+      this.#fetchFromEndpoints(urls, (body) => parseGeoResponse(body, normalizedIp), sig, `Failed to look up geo info for IP ${normalizedIp}`)
+    const wrap = (value: ExitIpGeoInfo): CacheEntry => ({ kind: 'geo', value, storedAt: this.#cfg.now() })
 
     if (cached?.kind === 'geo') {
       if (cached.state === 'stale') {
         this.#refreshInBackground(key, this.#inFlightGeo, { ip: normalizedIp }, () =>
-          this.#fetchDeduped(this.#inFlightGeo, key, true, wrap, () => load(undefined)),
+          this.#fetchDeduped(this.#inFlightGeo, key, true, wrap, load, undefined),
         )
       }
       return cached.value
     }
-    return this.#fetchDeduped(this.#inFlightGeo, key, options?.useCache ?? true, wrap, () =>
-      load(options?.signal),
-    )
+    return this.#fetchDeduped(this.#inFlightGeo, key, options?.useCache ?? true, wrap, load, options?.signal)
   }
 
   /** Clears all cached exit IP and geo entries and invalidates in-flight cache writes. */
@@ -429,80 +401,102 @@ export class ExitIpResolver {
 
   #refreshInBackground(
     key: string,
-    inFlightMap: ReadonlyMap<string, Promise<unknown>>,
+    inFlightMap: ReadonlyMap<string, InFlightEntry<unknown>>,
     context: Readonly<Record<string, unknown>>,
     run: () => Promise<unknown>,
   ): void {
     if (inFlightMap.has(key)) return
     void run().catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error)
-      this.#cfg.logger.warn('Background SWR refresh failed', {
-        ...context,
-        error: redactProxyCredentials(message),
-      })
+      this.#cfg.logger.warn('Background SWR refresh failed', { ...context, error: redactProxyCredentials(message) })
     })
   }
 
-  async #fetchDeduped<T>(
-    map: Map<string, Promise<T>>,
+  #fetchDeduped<T>(
+    map: Map<string, InFlightEntry<T>>,
     key: string,
     storeInCache: boolean,
     wrapEntry: (value: T) => CacheEntry,
-    load: () => Promise<T>,
+    load: (signal: AbortSignal) => Promise<T>,
+    callerSignal: AbortSignal | undefined,
   ): Promise<T> {
     const gen = this.#cacheGeneration
-    const existing = map.get(key)
-    if (existing !== undefined) {
-      const value = await existing
-      if (storeInCache && this.#cacheGeneration === gen) this.#writeCacheEntry(key, wrapEntry(value))
-      return value
+    let entry = map.get(key)
+    if (entry === undefined) {
+      const controller = new AbortController()
+      const created: InFlightEntry<T> = {
+        promise: load(controller.signal)
+          .then((value) => {
+            if (storeInCache && this.#cacheGeneration === gen) this.#writeCacheEntry(key, wrapEntry(value))
+            return value
+          })
+          .finally(() => {
+            if (map.get(key) === created) map.delete(key)
+          }),
+        controller,
+        waiters: 0,
+      }
+      created.promise.catch(() => undefined)
+      map.set(key, created)
+      entry = created
     }
-    const task = load()
-      .then((value) => {
-        if (storeInCache && this.#cacheGeneration === gen) {
-          this.#writeCacheEntry(key, wrapEntry(value))
-        }
-        return value
-      })
-      .finally(() => {
-        if (map.get(key) === task) map.delete(key)
-      })
-    map.set(key, task)
-    return task
+    return this.#awaitWithSignal(entry, key, gen, storeInCache, wrapEntry, callerSignal)
+  }
+
+  async #awaitWithSignal<T>(
+    entry: InFlightEntry<T>,
+    key: string,
+    gen: number,
+    storeInCache: boolean,
+    wrapEntry: (value: T) => CacheEntry,
+    signal: AbortSignal | undefined,
+  ): Promise<T> {
+    assertNotAborted(signal)
+    entry.waiters += 1
+    let released = false
+    const release = (abortIfLast: boolean): void => {
+      if (released) return
+      released = true
+      entry.waiters = Math.max(0, entry.waiters - 1)
+      if (abortIfLast && entry.waiters === 0) entry.controller.abort(signal?.reason)
+    }
+    const value =
+      signal === undefined
+        ? await entry.promise.finally(() => release(false))
+        : await new Promise<T>((resolve, reject) => {
+            const onAbort = (): void => {
+              release(true)
+              try { assertNotAborted(signal) } catch (err: unknown) { reject(err) }
+            }
+            signal.addEventListener('abort', onAbort, { once: true })
+            entry.promise.then(
+              (res) => { signal.removeEventListener('abort', onAbort); release(false); resolve(res) },
+              (err: unknown) => { signal.removeEventListener('abort', onAbort); release(false); reject(err) },
+            )
+          })
+    if (storeInCache && this.#cacheGeneration === gen) this.#writeCacheEntry(key, wrapEntry(value))
+    return value
   }
 
   async #assertEndpointAllowed(rawUrl: string): Promise<void> {
     let parsed: URL
-    try {
-      parsed = new URL(rawUrl)
-    } catch {
-      throw new BrowserDeckError('SSRF_BLOCKED', 'Invalid endpoint URL')
-    }
+    try { parsed = new URL(rawUrl) } catch { throw new BrowserDeckError('SSRF_BLOCKED', 'Invalid endpoint URL') }
     if (parsed.protocol !== 'https:' && !(this.#cfg.allowHttp && parsed.protocol === 'http:')) {
       throw new BrowserDeckError('SSRF_BLOCKED', `Endpoint protocol not permitted: ${parsed.protocol}`)
     }
     if (this.#cfg.allowPrivateIp) return
     const hostname = unwrapBrackets(parsed.hostname)
-    if (hostname.length === 0) {
-      throw new BrowserDeckError('SSRF_BLOCKED', 'Endpoint hostname must not be empty')
-    }
+    if (hostname.length === 0) throw new BrowserDeckError('SSRF_BLOCKED', 'Endpoint hostname must not be empty')
     if (isIP(hostname) !== 0) {
-      if (isPrivateOrReservedIp(hostname)) {
-        throw new BrowserDeckError('SSRF_BLOCKED', `Endpoint host is private or reserved: ${hostname}`)
-      }
+      if (isPrivateOrReservedIp(hostname)) throw new BrowserDeckError('SSRF_BLOCKED', `Endpoint host is private or reserved: ${hostname}`)
       return
     }
     const resolved = await this.#cfg.dnsLookup(hostname)
-    if (resolved.length === 0) {
-      throw new BrowserDeckError('EXIT_IP_FAILED', `DNS lookup returned no addresses for ${hostname}`)
-    }
+    if (resolved.length === 0) throw new BrowserDeckError('EXIT_IP_FAILED', `DNS lookup returned no addresses for ${hostname}`)
     for (const address of resolved) {
       const normalizedAddr = normalizeIpCandidate(address)
       if (isIP(normalizedAddr) === 0 || isPrivateOrReservedIp(normalizedAddr)) {
-        throw new BrowserDeckError(
-          'SSRF_BLOCKED',
-          `Endpoint hostname ${hostname} resolved to disallowed IP: ${address}`,
-        )
+        throw new BrowserDeckError('SSRF_BLOCKED', `Endpoint hostname ${hostname} resolved to disallowed IP: ${address}`)
       }
     }
   }
@@ -512,9 +506,14 @@ export class ExitIpResolver {
     parseBody: (body: string) => T | undefined,
     signal: AbortSignal | undefined,
     failureMessage: string,
+    proxy?: ParsedProxy | undefined,
   ): Promise<T> {
     let lastError: unknown
-    const init = { ...(signal !== undefined ? { signal } : {}), timeoutMs: this.#cfg.timeoutMs }
+    const init = {
+      ...(signal !== undefined ? { signal } : {}),
+      timeoutMs: this.#cfg.timeoutMs,
+      ...(proxy !== undefined ? { proxy } : {}),
+    }
     for (const url of urls) {
       assertNotAborted(signal)
       try {

@@ -132,8 +132,8 @@ function validateRelativeSubpath(baseDir: string, relativeSubpath: string): stri
 }
 
 function validateSpec(spec: ProvisionArtifactSpec): string {
-  if (spec.id.length === 0 || spec.id === '.' || spec.id === '..' || !SAFE_ARTIFACT_ID_PATTERN.test(spec.id)) {
-    throw new BrowserDeckError('INVALID_CONFIG', 'Artifact id must be a safe path segment', {
+  if (spec.id.length === 0 || spec.id.startsWith('.') || !SAFE_ARTIFACT_ID_PATTERN.test(spec.id)) {
+    throw new BrowserDeckError('INVALID_CONFIG', 'Artifact id must be a safe non-hidden path segment', {
       phase: 'provision',
       details: { id: spec.id },
     })

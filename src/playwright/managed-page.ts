@@ -2,7 +2,9 @@ import type { Page } from 'playwright-core'
 import { uploadFilesViaCdp } from './cdp-upload.js'
 import { CompatPageActions } from './compat-actions.js'
 import { SmartActions } from './smart-actions.js'
-import { ActionExecutionTracker } from './tracker.js'
+import { ActionExecutionTracker, RAW_PAGE_SYMBOL, unwrapRawPage } from './tracker.js'
+
+export { unwrapRawPage } from './tracker.js'
 
 /** SDK extensions exposed on a `ManagedPage` proxy alongside native Playwright `Page` methods. */
 export interface ManagedPageExtensions {
@@ -31,16 +33,17 @@ const managedPageCache = new WeakMap<Page, ManagedPage>()
  * while exposing `smartActions`, `actionMonitor`, `compatActions`, `cdpUpload`, and `dispose`.
  */
 export function createManagedPage(page: Page): ManagedPage {
-  const existing = managedPageCache.get(page)
+  const rawPage = unwrapRawPage(page)
+  const existing = managedPageCache.get(rawPage)
   if (existing !== undefined) {
     return existing
   }
 
-  const actionMonitor = ActionExecutionTracker.forPage(page)
-  const smartActions = new SmartActions(page, actionMonitor)
-  const compatActions = new CompatPageActions(page, actionMonitor)
+  const actionMonitor = ActionExecutionTracker.forPage(rawPage)
+  const smartActions = new SmartActions(rawPage, actionMonitor)
+  const compatActions = new CompatPageActions(rawPage, actionMonitor)
   const cdpUpload = (selector: string, filePaths: readonly string[]): Promise<void> =>
-    uploadFilesViaCdp(page, selector, filePaths, { tracker: actionMonitor })
+    uploadFilesViaCdp(rawPage, selector, filePaths, { tracker: actionMonitor })
 
   const extensions: ManagedPageExtensions = {
     smartActions,
@@ -48,14 +51,17 @@ export function createManagedPage(page: Page): ManagedPage {
     compatActions,
     cdpUpload,
     dispose: (): void => {
-      managedPageCache.delete(page)
+      managedPageCache.delete(rawPage)
       managedPageCache.delete(managedPage)
       actionMonitor.dispose()
     },
   }
 
-  const managedPage = new Proxy(page, {
+  const managedPage = new Proxy(rawPage, {
     get(target: Page, prop: string | symbol): unknown {
+      if (prop === RAW_PAGE_SYMBOL) {
+        return target
+      }
       if (prop === 'smartActions') {
         return extensions.smartActions
       }
@@ -86,7 +92,7 @@ export function createManagedPage(page: Page): ManagedPage {
     },
   }) as ManagedPage
 
-  managedPageCache.set(page, managedPage)
+  managedPageCache.set(rawPage, managedPage)
   managedPageCache.set(managedPage, managedPage)
   return managedPage
 }

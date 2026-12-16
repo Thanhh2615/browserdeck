@@ -345,6 +345,11 @@ export class ExtendedParamsStrategy implements LaunchStrategy {
     return args
   }
 
+  /** Evicts cached prepared fingerprint state for the stopped profile. */
+  async afterStop(ctx: LaunchStrategyContext): Promise<void> {
+    this.#preparedByProfile.delete(ctx.launchOptions.profileId)
+  }
+
   #resolveLogger(ctx: LaunchStrategyContext): Logger {
     return this.#logger ?? ctx.logger ?? NOOP_LOGGER
   }

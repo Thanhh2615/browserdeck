@@ -280,6 +280,9 @@ export class HttpAuthTunnel {
       const respHeaders: OutgoingHttpHeaders = { ...upstreamRes.headers }
       delete respHeaders['proxy-authenticate']
       response.writeHead(upstreamRes.statusCode ?? 502, respHeaders)
+      upstreamRes.on('error', () => {
+        if (!response.destroyed) response.destroy()
+      })
       upstreamRes.pipe(response)
     })
 
@@ -290,17 +293,25 @@ export class HttpAuthTunnel {
       timedOut = true
       upstreamReq.destroy(new Error('HTTP auth tunnel upstream request timeout'))
     })
-    upstreamReq.once('error', (error: Error) => {
+    upstreamReq.on('error', (error: Error) => {
       this.#cfg.logger.warn('HTTP auth tunnel upstream request failed', {
         upstream: `${this.#cfg.upstream.host}:${this.#cfg.upstream.port}`,
         error: redactProxyCredentials(error.message),
       })
-      if (!response.headersSent) {
+      if (!response.headersSent && !response.destroyed) {
         response.writeHead(timedOut ? 504 : 502, timedOut ? 'Gateway Timeout' : 'Bad Gateway', {
           connection: 'close',
         })
+        response.end()
+      } else if (!response.destroyed) {
+        response.destroy()
       }
-      response.end()
+    })
+    request.on('error', () => {
+      if (!upstreamReq.destroyed) upstreamReq.destroy()
+    })
+    response.on('error', () => {
+      if (!upstreamReq.destroyed) upstreamReq.destroy()
     })
     request.pipe(upstreamReq)
   }
@@ -340,7 +351,9 @@ export class HttpAuthTunnel {
       upstreamSocket.removeListener('close', onPrematureClose)
     }
     const fail = (statusLine: string): void => {
+      if (settled) return
       clearHandshake()
+      upstreamSocket.on('error', () => undefined)
       upstreamSocket.destroy()
       safeEndAndDestroy(clientSocket, `${statusLine}\r\nConnection: close\r\n\r\n`)
     }
@@ -363,7 +376,7 @@ export class HttpAuthTunnel {
       const remaining = buffer.subarray(headerEnd + 4)
       clearHandshake()
       upstreamSocket.setTimeout(0)
-      upstreamSocket.once('error', () => clientSocket.destroy())
+      upstreamSocket.on('error', () => clientSocket.destroy())
       upstreamSocket.once('close', () => clientSocket.destroy())
 
       clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
@@ -393,7 +406,7 @@ export class HttpAuthTunnel {
     upstreamSocket.once('error', onError)
     upstreamSocket.once('timeout', onTimeout)
     upstreamSocket.once('close', onPrematureClose)
-    clientSocket.once('error', () => upstreamSocket.destroy())
+    clientSocket.on('error', () => upstreamSocket.destroy())
     clientSocket.once('close', () => upstreamSocket.destroy())
   }
 }
@@ -451,6 +464,14 @@ export class HttpAuthTunnelRegistry {
         throw new BrowserDeckError(
           'SHUTDOWN_IN_PROGRESS',
           'HTTP auth tunnel acquisition cancelled by cleanup',
+          { profileId },
+        )
+      }
+      if (this.#tunnels.get(profileId) !== tunnel) {
+        await tunnel.stop().catch(() => undefined)
+        throw new BrowserDeckError(
+          'TUNNEL_FAILED',
+          'HTTP auth tunnel acquisition superseded by a concurrent operation',
           { profileId },
         )
       }

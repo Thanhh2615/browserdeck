@@ -64,6 +64,19 @@ jobs:
             assert.equal(typeof fp.generateFingerprintProfile, 'function');
             assert.equal(typeof prov.BinaryProvisioner, 'function');
             assert.equal(typeof sql.createSqliteProfileStore, 'function');
+            const grab = (fn) => { try { fn(); } catch (e) { return e; } throw new Error('expected throw'); };
+            const macFp = fp.generateFingerprintProfile({ os: 'mac', seed: 'ci-brand' });
+            const errs = [
+              grab(() => new pw.PlaywrightCdpAdapter({ processManager: {}, pagePollAttempts: 0 })),
+              grab(() => new fp.ExtendedParamsStrategy({ fingerprint: { ...macFp, os: 'win', platform: 'Win32' } })),
+              grab(() => prov.parseExpectedSha512Buffer('')),
+              grab(() => sql.createSqliteProfileStore({ filePath: '' })),
+            ];
+            for (const err of errs) {
+              assert.equal(err instanceof root.BrowserDeckError, true);
+              assert.equal(root.isBrowserDeckError(err), true);
+              assert.equal(root.BrowserDeckError.wrap(err, 'PROCESS_LAUNCH_FAILED').code, err.code);
+            }
           "
           node -e "
             const assert = require('node:assert/strict');
@@ -79,6 +92,19 @@ jobs:
             assert.equal(typeof fp.generateFingerprintProfile, 'function');
             assert.equal(typeof prov.BinaryProvisioner, 'function');
             assert.equal(typeof sql.createSqliteProfileStore, 'function');
+            const grab = (fn) => { try { fn(); } catch (e) { return e; } throw new Error('expected throw'); };
+            const macFp = fp.generateFingerprintProfile({ os: 'mac', seed: 'ci-brand' });
+            const errs = [
+              grab(() => new pw.PlaywrightCdpAdapter({ processManager: {}, pagePollAttempts: 0 })),
+              grab(() => new fp.ExtendedParamsStrategy({ fingerprint: { ...macFp, os: 'win', platform: 'Win32' } })),
+              grab(() => prov.parseExpectedSha512Buffer('')),
+              grab(() => sql.createSqliteProfileStore({ filePath: '' })),
+            ];
+            for (const err of errs) {
+              assert.equal(err instanceof root.BrowserDeckError, true);
+              assert.equal(root.isBrowserDeckError(err), true);
+              assert.equal(root.BrowserDeckError.wrap(err, 'PROCESS_LAUNCH_FAILED').code, err.code);
+            }
           "
 
   consumer-pack-matrix:

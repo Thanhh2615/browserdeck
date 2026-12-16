@@ -5,6 +5,15 @@ import { BrowserDeckError } from '../errors.js'
 /** Maximum number of finished action records retained per page tracker. */
 export const MAX_ACTION_HISTORY = 200
 
+/** Internal non-enumerable symbol exposed by `ManagedPage` proxies to unwrap the underlying `Page`. */
+export const RAW_PAGE_SYMBOL = Symbol.for('browserdeck.rawPage')
+
+/** Resolves the underlying Playwright `Page` from either a raw `Page` or a `ManagedPage` proxy. */
+export function unwrapRawPage(page: Page): Page {
+  const candidate: unknown = Reflect.get(page, RAW_PAGE_SYMBOL)
+  return typeof candidate === 'object' && candidate !== null ? (candidate as Page) : page
+}
+
 /** Lifecycle state of a tracked browser action. */
 export type ActionStatus = 'running' | 'completed' | 'failed'
 
@@ -63,7 +72,7 @@ export class ActionExecutionTracker {
   #disposed = false
 
   constructor(page: Page) {
-    this.#page = page
+    this.#page = unwrapRawPage(page)
     this.#onPageClose = (): void => {
       this.#pageClosed = true
       this.#failAllActive('Page closed while action was running')
@@ -79,12 +88,13 @@ export class ActionExecutionTracker {
 
   /** Returns the shared tracker associated with `page`, creating one on first access. */
   static forPage(page: Page): ActionExecutionTracker {
-    const existing = ActionExecutionTracker.#registry.get(page)
+    const rawPage = unwrapRawPage(page)
+    const existing = ActionExecutionTracker.#registry.get(rawPage)
     if (existing !== undefined) {
       return existing
     }
-    const created = new ActionExecutionTracker(page)
-    ActionExecutionTracker.#registry.set(page, created)
+    const created = new ActionExecutionTracker(rawPage)
+    ActionExecutionTracker.#registry.set(rawPage, created)
     return created
   }
 

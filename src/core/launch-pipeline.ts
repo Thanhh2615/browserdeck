@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import type {
   BrowserControlAdapter,
   BrowserSession,
@@ -79,6 +80,7 @@ export interface StandardBrowserSessionDeps {
   readonly lockDir?: string | undefined
   readonly allocatePort?: (() => Promise<number>) | undefined
   readonly stopSemaphore?: StopSemaphore | undefined
+  readonly onStopped?: (() => void) | undefined
 }
 
 interface SessionResourceState<TBrowser> {
@@ -146,6 +148,15 @@ function isSocksProtocol(protocol: ParsedProxy['protocol']): boolean {
 
 function formatErrorMessage(error: unknown): string {
   return redactProxyCredentials(error instanceof Error ? error.message : String(error))
+}
+
+function combineSignals(
+  a: AbortSignal | undefined,
+  b: AbortSignal | undefined,
+): AbortSignal | undefined {
+  if (a === undefined) return b
+  if (b === undefined) return a
+  return AbortSignal.any([a, b])
 }
 
 function throwIfAborted(signal: AbortSignal | undefined, profileId: string, phase: string): void {
@@ -234,6 +245,7 @@ export class StandardBrowserSession<TBrowser = unknown, TPage = unknown>
 
     const { launchOptions, adapter, strategy } = this.#config
     const { profileId } = launchOptions
+    const effectiveSignal = combineSignals(launchOptions.signal, this.#deps.shutdown.signal)
     const resources: SessionResourceState<TBrowser> = {
       lockHandle: null,
       positionAcquired: false,
@@ -246,16 +258,16 @@ export class StandardBrowserSession<TBrowser = unknown, TPage = unknown>
     try {
       this.#emit('validate', 5, 'Validating launch configuration')
       this.#deps.shutdown.throwIfShuttingDown('session-start')
-      throwIfAborted(launchOptions.signal, profileId, 'validate')
+      throwIfAborted(effectiveSignal, profileId, 'validate')
 
       this.#emit('profile-lock', 15, 'Acquiring profile lock')
-      resources.lockHandle = await acquireProfileLock(launchOptions.userDataDir, {
+      resources.lockHandle = await acquireProfileLock(resolve(launchOptions.userDataDir), {
         lockDir: this.#deps.lockDir,
-        signal: launchOptions.signal,
+        signal: effectiveSignal,
         logger: this.#logger,
       })
       this.#deps.shutdown.throwIfShuttingDown('session-start')
-      throwIfAborted(launchOptions.signal, profileId, 'profile-lock')
+      throwIfAborted(effectiveSignal, profileId, 'profile-lock')
 
       this.#emit('port', 25, 'Allocating debug port')
       const debugPort = launchOptions.debugPort ?? (await (this.#deps.allocatePort ?? getAvailableTcpPort)())
@@ -263,12 +275,14 @@ export class StandardBrowserSession<TBrowser = unknown, TPage = unknown>
         throw new BrowserDeckError('PORT_ALLOCATION_FAILED', `Invalid allocated port: ${debugPort}`, { profileId, phase: 'port' })
       }
 
-      const windowRect = await this.#resolveWindowRect(profileId, resources)
-      const upstreamProxy = await this.#resolveAndVerifyProxy(profileId)
+      const windowRect = await this.#resolveWindowRect(profileId, resources, effectiveSignal)
+      const upstreamProxy = await this.#resolveAndVerifyProxy(profileId, effectiveSignal)
+      this.#deps.shutdown.throwIfShuttingDown('session-start')
+      throwIfAborted(effectiveSignal, profileId, 'tunnel')
       const effectiveProxy = await this.#setupLocalTunnel(profileId, upstreamProxy, strategy, resources)
       const strategyCtx: LaunchStrategyContext = {
         launchOptions, debugPort, upstreamProxy, effectiveProxy, windowRect,
-        logger: this.#logger, signal: launchOptions.signal,
+        logger: this.#logger, signal: effectiveSignal,
       }
       resources.strategyCtx = strategyCtx
 
@@ -289,22 +303,24 @@ export class StandardBrowserSession<TBrowser = unknown, TPage = unknown>
       )
 
       this.#deps.shutdown.throwIfShuttingDown('session-start')
-      throwIfAborted(launchOptions.signal, profileId, 'launch')
+      throwIfAborted(effectiveSignal, profileId, 'launch')
 
       this.#emit('launch', 80, 'Launching browser via control adapter')
       const handle = await adapter.launch({
         profileId, executablePath: launchOptions.executablePath, args: finalArgs,
         userDataDir: launchOptions.userDataDir, debugPort,
-        launchTimeoutMs: launchOptions.launchTimeoutMs, signal: launchOptions.signal,
+        launchTimeoutMs: launchOptions.launchTimeoutMs, signal: effectiveSignal,
       })
       resources.browser = handle.browser
 
       this.#emit('page', 90, 'Acquiring initial browser page')
       const page = await adapter.acquirePage(handle.browser, {
-        timeoutMs: launchOptions.launchTimeoutMs, signal: launchOptions.signal,
+        timeoutMs: launchOptions.launchTimeoutMs, signal: effectiveSignal,
       })
 
       await this.#applyPostPageHooks(adapter, page, upstreamProxy, strategy, strategyCtx)
+      this.#deps.shutdown.throwIfShuttingDown('session-start')
+      throwIfAborted(effectiveSignal, profileId, 'ready')
       this.#resources = resources
       this.#page = page
       this.#debugPort = handle.debugPort
@@ -327,6 +343,7 @@ export class StandardBrowserSession<TBrowser = unknown, TPage = unknown>
   async #resolveWindowRect(
     profileId: string,
     resources: SessionResourceState<TBrowser>,
+    signal: AbortSignal | undefined,
   ): Promise<WindowRect | undefined> {
     const { launchOptions } = this.#config
     if (launchOptions.windowRect !== undefined) return launchOptions.windowRect
@@ -334,7 +351,7 @@ export class StandardBrowserSession<TBrowser = unknown, TPage = unknown>
       this.#emit('layout', 32, 'Acquiring window position')
       const rect = await this.#deps.positionManager.acquire(profileId, {
         priority: launchOptions.positionPriority,
-        signal: launchOptions.signal,
+        signal,
       })
       resources.positionAcquired = true
       return rect
@@ -342,7 +359,10 @@ export class StandardBrowserSession<TBrowser = unknown, TPage = unknown>
     return undefined
   }
 
-  async #resolveAndVerifyProxy(profileId: string): Promise<ParsedProxy | undefined> {
+  async #resolveAndVerifyProxy(
+    profileId: string,
+    signal: AbortSignal | undefined,
+  ): Promise<ParsedProxy | undefined> {
     const { launchOptions } = this.#config
     if (launchOptions.proxy === undefined) return undefined
     const upstreamProxy = normalizeProxyConfig(launchOptions.proxy)
@@ -350,7 +370,8 @@ export class StandardBrowserSession<TBrowser = unknown, TPage = unknown>
       this.#emit('verify-proxy', 40, 'Verifying upstream proxy exit IP')
       await this.#deps.exitIpResolver.resolveExitIp({
         cacheKey: `${upstreamProxy.protocol}://${upstreamProxy.host}:${upstreamProxy.port}`,
-        ...(launchOptions.signal !== undefined ? { signal: launchOptions.signal } : {}),
+        proxy: upstreamProxy,
+        ...(signal !== undefined ? { signal } : {}),
       })
       this.#logger.debug('Verified proxy exit IP', { profileId })
     }
@@ -437,7 +458,10 @@ export class StandardBrowserSession<TBrowser = unknown, TPage = unknown>
   async #runStop(): Promise<void> {
     if (this.#startPromise !== null) await this.#startPromise.catch(() => undefined)
     const resources = this.#resources
-    if (!this.#running && resources === null) return
+    if (!this.#running && resources === null) {
+      this.#deps.onStopped?.()
+      return
+    }
 
     const releaseSlot = await this.#stopSemaphore.acquire()
     const { strategy } = this.#config
@@ -485,6 +509,7 @@ export class StandardBrowserSession<TBrowser = unknown, TPage = unknown>
       }
     } finally {
       releaseSlot()
+      this.#deps.onStopped?.()
     }
   }
 
