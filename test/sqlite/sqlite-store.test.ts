@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { access, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
@@ -455,5 +455,38 @@ describe('SqliteProfileStore', () => {
     const circular: Record<string, unknown> = {}
     circular['self'] = circular
     await expectStoreError(() => store.upsert(makeRecord({ metadata: circular })))
+  })
+
+  it('deduplicates concurrent initialize() calls without leaking native handles', async () => {
+    const subDir = join(tempDir, 'concurrent-init')
+    const dbPath = join(subDir, 'profiles.sqlite')
+    const store = trackStore(createSqliteProfileStore({ filePath: dbPath }))
+
+    await Promise.all([store.initialize(), store.initialize(), store.initialize()])
+    expect(store.getJournalMode()).toBe('wal')
+    expect(JSON.stringify(store)).toBe('{}')
+
+    const record = makeRecord({ id: 'concurrent-1' })
+    await store.upsert(record)
+    expect(await store.get('concurrent-1')).toEqual(record)
+
+    await store.close()
+    // On Windows, any leaked native better-sqlite3 handle keeps the file locked and fails rm().
+    await rm(subDir, { recursive: true })
+  })
+
+  it('rejects in-flight initialize() without opening or leaking a handle when close() races it', async () => {
+    const subDir = join(tempDir, 'close-race')
+    const dbPath = join(subDir, 'profiles.sqlite')
+    const store = trackStore(createSqliteProfileStore({ filePath: dbPath }))
+
+    const initPromise = store.initialize()
+    await store.close()
+
+    await expectStoreError(() => initPromise)
+    await expect(access(dbPath)).rejects.toThrow()
+    await expectStoreError(() => store.get('after-race'))
+
+    await rm(subDir, { recursive: true, force: true })
   })
 })

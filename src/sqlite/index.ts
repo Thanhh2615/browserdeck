@@ -318,6 +318,7 @@ export class SqliteProfileStore implements ProfileStore {
   readonly #readonly: boolean
   #closed = false
   #handles: StoreHandles | null = null
+  #initPromise: Promise<void> | null = null
 
   constructor(options: SqliteProfileStoreOptions) {
     if (options.filePath.trim().length === 0) {
@@ -339,11 +340,29 @@ export class SqliteProfileStore implements ProfileStore {
     if (this.#handles !== null) {
       return
     }
+    if (this.#initPromise !== null) {
+      return this.#initPromise
+    }
 
+    const initPromise = this.#runInitialize()
+    this.#initPromise = initPromise
+    try {
+      await initPromise
+    } finally {
+      if (this.#initPromise === initPromise) {
+        this.#initPromise = null
+      }
+    }
+  }
+
+  async #runInitialize(): Promise<void> {
     let db: Database.Database | null = null
     try {
       if (!this.#readonly && this.#filePath !== ':memory:') {
         await mkdir(dirname(this.#filePath), { recursive: true })
+      }
+      if (this.#closed) {
+        throw storeError('SqliteProfileStore has already been closed', 'initialize')
       }
       db = new Database(this.#filePath, {
         readonly: this.#readonly,
@@ -452,10 +471,15 @@ export class SqliteProfileStore implements ProfileStore {
   }
 
   async close(): Promise<void> {
-    if (this.#closed) {
-      return
-    }
     this.#closed = true
+    const inFlight = this.#initPromise
+    if (inFlight !== null) {
+      try {
+        await inFlight
+      } catch {
+        // Ignore in-flight initialization failure while closing.
+      }
+    }
     const handles = this.#handles
     this.#handles = null
     if (handles !== null && handles.db.open) {
