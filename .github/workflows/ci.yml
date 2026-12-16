@@ -144,7 +144,11 @@ jobs:
           const deck: BrowserDeck = createBrowserDeck(opts)
           const parsed = parseProxyString('socks5://203.0.113.10:1080')
           const fp: FingerprintProfile = generateFingerprintProfile({ os: 'linux', seed: 'ci' })
-          const strategy = new ExtendedParamsStrategy({ useLocalTunnel: true, fingerprint: fp })
+          const strategy = new ExtendedParamsStrategy({
+            useLocalTunnel: true,
+            fingerprint: fp,
+            exitIpResolver: deck.exitIp,
+          })
           const binProv = new BinaryProvisioner({ installRoot: '/tmp/bins' })
           const extProv = new ExtensionProvisioner({ installRoot: '/tmp/exts' })
           void deck

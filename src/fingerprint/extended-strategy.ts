@@ -6,7 +6,7 @@ import { NOOP_LOGGER, redactProxyCredentials } from '../contracts/logger.js'
 import type { Logger } from '../contracts/logger.js'
 import type { ParsedProxy } from '../contracts/types.js'
 import { BrowserDeckError } from '../errors.js'
-import type { ExitIpResolver } from '../network/exit-ip.js'
+import type { ExitIpGeoInfo } from '../network/exit-ip.js'
 import { formatProxyHost, toChromiumProxyScheme } from '../network/proxy-parser.js'
 import type { FingerprintOs } from './catalog.js'
 import { generateFingerprintProfile } from './generator.js'
@@ -17,6 +17,19 @@ const FINGERPRINT_FILE_NAME = 'profile-fingerprint.json'
 const WEBGL_FILE_NAME = 'webgl.json'
 const RUNTIME_CONFIG_FILE_NAME = 'runtime-config.json'
 
+/** Structural subset of `ExitIpResolver` required by `ExtendedParamsStrategy`. */
+export interface ExitIpResolverLike {
+  resolveExitIp(options?: {
+    readonly cacheKey?: string
+    readonly useCache?: boolean
+    readonly signal?: AbortSignal
+  }): Promise<string>
+  lookupGeo(
+    ip: string,
+    options?: { readonly useCache?: boolean; readonly signal?: AbortSignal },
+  ): Promise<ExitIpGeoInfo>
+}
+
 /** Configuration options for `ExtendedParamsStrategy`. */
 export interface ExtendedParamsStrategyOptions {
   readonly useLocalTunnel?: boolean | undefined
@@ -24,7 +37,7 @@ export interface ExtendedParamsStrategyOptions {
   readonly seed?: string | undefined
   readonly fingerprint?: FingerprintProfile | undefined
   readonly configDirName?: string | undefined
-  readonly exitIpResolver?: ExitIpResolver | undefined
+  readonly exitIpResolver?: ExitIpResolverLike | undefined
   readonly logger?: Logger | undefined
 }
 
@@ -165,7 +178,7 @@ export class ExtendedParamsStrategy implements LaunchStrategy {
   readonly #seed: string | undefined
   readonly #explicitFingerprint: FingerprintProfile | undefined
   readonly #configDirName: string
-  readonly #exitIpResolver: ExitIpResolver | undefined
+  readonly #exitIpResolver: ExitIpResolverLike | undefined
   readonly #logger: Logger | undefined
   readonly #preparedByProfile = new Map<string, PreparedProfileState>()
 

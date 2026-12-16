@@ -133,11 +133,18 @@ describe('acquireProfileLock', () => {
     activeHandles.push(handle)
 
     clock += 5_000
-    await new Promise((resolve) => setTimeout(resolve, 80))
-
-    const raw = await readFile(handle.lockFilePath, 'utf8')
-    const parsed = JSON.parse(raw) as Record<string, unknown>
-    expect(Number(parsed['updatedAt'])).toBeGreaterThanOrEqual(1_005_000)
+    const deadline = Date.now() + 500
+    let updatedAt = 0
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      const raw = await readFile(handle.lockFilePath, 'utf8')
+      const parsed = JSON.parse(raw) as Record<string, unknown>
+      updatedAt = Number(parsed['updatedAt'])
+      if (updatedAt >= 1_005_000) {
+        break
+      }
+    }
+    expect(updatedAt).toBeGreaterThanOrEqual(1_005_000)
 
     await handle.release()
   })

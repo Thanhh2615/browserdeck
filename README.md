@@ -224,10 +224,10 @@ await profileStore.close()
 | --- | --- | --- | --- |
 | `browserdeck` | ESM (`import`) | `dist/index.js` (`163.69 KB`) | `dist/index.d.ts` (`43.46 KB`) |
 | `browserdeck` | CJS (`require`) | `dist/index.cjs` (`165.12 KB`) | `dist/index.d.cts` (`43.46 KB`) |
-| `browserdeck/playwright` | ESM (`import`) | `dist/playwright/index.js` (`42.51 KB`) | `dist/playwright/index.d.ts` (`22.75 KB`) |
-| `browserdeck/playwright` | CJS (`require`) | `dist/playwright/index.cjs` (`43.01 KB`) | `dist/playwright/index.d.cts` (`22.75 KB`) |
-| `browserdeck/fingerprint` | ESM (`import`) | `dist/fingerprint/index.js` (`56.61 KB`) | `dist/fingerprint/index.d.ts` (`13.37 KB`) |
-| `browserdeck/fingerprint` | CJS (`require`) | `dist/fingerprint/index.cjs` (`56.87 KB`) | `dist/fingerprint/index.d.cts` (`13.37 KB`) |
+| `browserdeck/playwright` | ESM (`import`) | `dist/playwright/index.js` (`42.51 KB`) | `dist/playwright/index.d.ts` (`18.22 KB`) |
+| `browserdeck/playwright` | CJS (`require`) | `dist/playwright/index.cjs` (`43.01 KB`) | `dist/playwright/index.d.cts` (`18.22 KB`) |
+| `browserdeck/fingerprint` | ESM (`import`) | `dist/fingerprint/index.js` (`56.61 KB`) | `dist/fingerprint/index.d.ts` (`11.76 KB`) |
+| `browserdeck/fingerprint` | CJS (`require`) | `dist/fingerprint/index.cjs` (`56.87 KB`) | `dist/fingerprint/index.d.cts` (`11.76 KB`) |
 | `browserdeck/provision` | ESM (`import`) | `dist/provision/index.js` (`43.73 KB`) | `dist/provision/index.d.ts` (`4.97 KB`) |
 | `browserdeck/provision` | CJS (`require`) | `dist/provision/index.cjs` (`44.12 KB`) | `dist/provision/index.d.cts` (`4.97 KB`) |
 | `browserdeck/sqlite` | ESM (`import`) | `dist/sqlite/index.js` (`19.98 KB`) | `dist/sqlite/index.d.ts` (`2.85 KB`) |

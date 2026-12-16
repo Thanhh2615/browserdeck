@@ -5,7 +5,7 @@ import { NOOP_LOGGER } from '../contracts/logger.js'
 import type { Logger } from '../contracts/logger.js'
 import type { BrowserLaunchConfig } from '../contracts/types.js'
 import { BrowserDeckError, isBrowserDeckError } from '../errors.js'
-import type { ProcessManager } from '../process/launcher.js'
+import type { ManagedProcessInfo } from '../process/launcher.js'
 import { createManagedPage } from './managed-page.js'
 import type { ManagedPage } from './managed-page.js'
 
@@ -21,9 +21,20 @@ export type ConnectOverCdpFn = (
   options?: { readonly timeout?: number | undefined },
 ) => Promise<Browser>
 
+/** Structural subset of `ProcessManager` required by `PlaywrightCdpAdapter`. */
+export interface PlaywrightProcessManager {
+  launch(
+    config: BrowserLaunchConfig,
+    connectFn?: (info: ManagedProcessInfo) => Promise<void>,
+  ): Promise<ManagedProcessInfo>
+  getProcess(profileId: string): ManagedProcessInfo | undefined
+  requestGracefulQuit(profileId: string, timeoutMs?: number): Promise<boolean>
+  terminateById(profileId: string, force?: boolean): Promise<void>
+}
+
 /** Configuration options for `PlaywrightCdpAdapter`. */
 export interface PlaywrightCdpAdapterOptions {
-  readonly processManager: ProcessManager
+  readonly processManager: PlaywrightProcessManager
   readonly connectOverCdp?: ConnectOverCdpFn | undefined
   readonly pagePollAttempts?: number | undefined
   readonly pagePollIntervalMs?: number | undefined
@@ -108,7 +119,7 @@ function findFirstOpenPage(browser: Browser): Page | undefined {
  * emulation, disconnect, and graceful `Browser.close` termination.
  */
 export class PlaywrightCdpAdapter implements BrowserControlAdapter<Browser, ManagedPage> {
-  readonly #processManager: ProcessManager
+  readonly #processManager: PlaywrightProcessManager
   readonly #connectOverCdp: ConnectOverCdpFn
   readonly #pagePollAttempts: number
   readonly #pagePollIntervalMs: number

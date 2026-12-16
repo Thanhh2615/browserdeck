@@ -112,7 +112,7 @@ Requires optional peer dependency `playwright-core >= 1.50.0`.
 - `class SmartActions` & `class SmartLocator` (native Playwright locators, typed `fnFilters` preserved across chains, zero dynamic string evaluation)
 - `uploadFilesViaCdp(page, selector, files, options?)` (CDP `DOM.setFileInputFiles` supporting large files)
 - `class CompatPageActions` (concise compatibility wrapper delegating to `SmartActions` and `uploadFilesViaCdp`)
-- **Types:** `PlaywrightCdpAdapterOptions`, `ConnectOverCdpFn`, `AcquirePageOptions`, `ProxyAuthCredentials`, `EmulationOverrideOptions`, `ManagedPage`, `ManagedPageExtensions`, `ActionRecord`, `ActionRecordListener`, `ActionSnapshot`, `ActionStatus`, `TrackActionOptions`, `SmartClickOptions`, `SmartFillOptions`, `SmartFilterFn`, `SmartGotoOptions`, `SmartLocatorFilterOptions`, `SmartTypeOptions`, `SmartUploadOptions`, `SmartWaitForOptions`, `CdpUploadOptions`, `UploadFilesViaCdpOptions`, `CompatClickOptions`, `CompatFillOptions`, `CompatNavigateOptions`, `CompatPressOptions`, `CompatTypeOptions`, `CompatUploadOptions`.
+- **Types:** `PlaywrightCdpAdapterOptions`, `PlaywrightProcessManager`, `ConnectOverCdpFn`, `AcquirePageOptions`, `ProxyAuthCredentials`, `EmulationOverrideOptions`, `ManagedPage`, `ManagedPageExtensions`, `ActionRecord`, `ActionRecordListener`, `ActionSnapshot`, `ActionStatus`, `TrackActionOptions`, `SmartClickOptions`, `SmartFillOptions`, `SmartFilterFn`, `SmartGotoOptions`, `SmartLocatorFilterOptions`, `SmartTypeOptions`, `SmartUploadOptions`, `SmartWaitForOptions`, `CdpUploadOptions`, `UploadFilesViaCdpOptions`, `CompatClickOptions`, `CompatFillOptions`, `CompatNavigateOptions`, `CompatPressOptions`, `CompatTypeOptions`, `CompatUploadOptions`.
 
 ---
 
@@ -124,7 +124,7 @@ Requires optional peer dependency `playwright-core >= 1.50.0`.
   - Emits `--extended-parameters=<base64>` and persists non-secret config files atomically while honoring `useLocalTunnel`.
 - `class RemoteSyncStrategy implements LaunchStrategy`
   - Synchronizes remote profiles via `RemoteProfileSyncAdapter` with in-flight dedupe, failure backoff, 404 recovery, and version direction handling.
-- **Types:** `FingerprintOs`, `OsFingerprintCatalog`, `ScreenProfile`, `WebGlProfile`, `FingerprintProfile`, `GenerateFingerprintOptions`, `ExtendedParamsStrategyOptions`, `RemoteSyncStrategyOptions`.
+- **Types:** `FingerprintOs`, `OsFingerprintCatalog`, `ScreenProfile`, `WebGlProfile`, `FingerprintProfile`, `GenerateFingerprintOptions`, `ExitIpResolverLike`, `ExtendedParamsStrategyOptions`, `RemoteSyncStrategyOptions`.
 
 ---
 

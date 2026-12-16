@@ -8,6 +8,7 @@ export type {
   ConnectOverCdpFn,
   EmulationOverrideOptions,
   PlaywrightCdpAdapterOptions,
+  PlaywrightProcessManager,
   ProxyAuthCredentials,
 } from './cdp-adapter.js'
 export { uploadFilesViaCdp } from './cdp-upload.js'
