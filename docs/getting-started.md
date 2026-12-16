@@ -73,9 +73,9 @@ const { session, page, debugPort } = await deck.launch({
   },
 })
 
-await page.smart.goto('https://example.com')
-await page.smart.locator('input[name="q"]').fill('browserdeck')
-await page.smart.locator('button[type="submit"]').click()
+await page.smartActions.goto('https://example.com')
+await page.smartActions.locator('input[name="q"]').fill('browserdeck')
+await page.smartActions.locator('button[type="submit"]').click()
 
 void debugPort
 await session.stop()

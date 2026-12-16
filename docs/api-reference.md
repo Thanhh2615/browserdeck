@@ -106,8 +106,9 @@ Requires optional peer dependency `playwright-core >= 1.50.0`.
 - `DEFAULT_PAGE_POLL_ATTEMPTS`, `DEFAULT_PAGE_POLL_INTERVAL_MS`
 - `class PlaywrightCdpAdapter implements BrowserControlAdapter<Browser, ManagedPage>`
   - `name`, `launch(config)`, `acquirePage(browser, options?)`, `applyProxyAuth(page, credentials)`, `applyEmulation(page, options)`, `close(browser)`, `quit(browser, profileId)`
-- `createManagedPage(page: Page, tracker?: ActionExecutionTracker): ManagedPage` (cached per `Page` via `WeakMap`)
-- `class ActionExecutionTracker` (`MAX_ACTION_HISTORY`, `track`, `getHistory`, `getSnapshot`, `onAction`, `clear`)
+- `MAX_ACTION_HISTORY = 200`
+- `createManagedPage(page: Page): ManagedPage` (cached per `Page` via `WeakMap`; exposes `smartActions`, `actionMonitor`, `compatActions`, `cdpUpload`, `dispose`)
+- `class ActionExecutionTracker` (`static forPage(page)`, `track(name, fn, options?)`, `subscribe(listener)`, `getSnapshot()`, `getHistory()`, `clearHistory()`, `dispose()`)
 - `class SmartActions` & `class SmartLocator` (native Playwright locators, typed `fnFilters` preserved across chains, zero dynamic string evaluation)
 - `uploadFilesViaCdp(page, selector, files, options?)` (CDP `DOM.setFileInputFiles` supporting large files)
 - `class CompatPageActions` (concise compatibility wrapper delegating to `SmartActions` and `uploadFilesViaCdp`)
@@ -132,8 +133,8 @@ Requires optional peer dependency `playwright-core >= 1.50.0`.
 - `extractArchiveSafely(archivePath, targetDir, options?): Promise<ExtractArchiveResult>` (rejects path traversal, absolute/drive paths, NUL bytes, and symlink entries).
 - `verifyFileSha512(filePath, expectedSha512): Promise<string>`
 - `parseExpectedSha512Buffer(expectedSha512): Buffer`
-- `class BinaryProvisioner` (`ensureInstalled(spec, options?)`, `isInstalled(spec)`)
-- `class ExtensionProvisioner` (`ensureInstalled(spec, options?)`, `ensureAll(specs, options?)`, `isInstalled(spec)`)
+- `class BinaryProvisioner` (`ensureInstalled(spec, options?)`)
+- `class ExtensionProvisioner` (`ensureInstalled(spec, options?)`, `ensureAll(specs, options?)`)
 - **Types:** `ExtractArchiveOptions`, `ExtractArchiveResult`, `ProvisionArtifactSpec`, `ProvisionerOptions`, `ProvisionResult`, `EnsureInstalledOptions`, `EnsureExtensionOptions`.
 
 ---

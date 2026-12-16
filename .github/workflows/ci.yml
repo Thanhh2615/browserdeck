@@ -186,6 +186,7 @@ jobs:
           { "name": "matrix-playwright", "private": true, "type": "module" }
           EOF
           cat > /tmp/matrix-playwright/consumer.ts << 'EOF'
+          import type { Page } from 'playwright-core'
           import { createBrowserDeck } from 'browserdeck'
           import {
             ActionExecutionTracker,
@@ -194,12 +195,16 @@ jobs:
             uploadFilesViaCdp,
           } from 'browserdeck/playwright'
 
+          declare const page: Page
           const deck = createBrowserDeck()
           const adapter = new PlaywrightCdpAdapter({ processManager: deck.processes })
-          const tracker = new ActionExecutionTracker()
+          const tracker = new ActionExecutionTracker(page)
+          const sharedTracker = ActionExecutionTracker.forPage(page)
+          const managed = createManagedPage(page)
           void adapter
           void tracker
-          void createManagedPage
+          void sharedTracker
+          void managed
           void uploadFilesViaCdp
           EOF
           cp /tmp/matrix-playwright/consumer.ts /tmp/matrix-playwright/consumer.cts

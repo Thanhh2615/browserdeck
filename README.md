@@ -126,8 +126,8 @@ const { page, session } = await deck.launch({
   adapter,
 })
 
-await page.smart.goto('https://example.com')
-await page.smart.locator('button[type="submit"]').click()
+await page.smartActions.goto('https://example.com')
+await page.smartActions.locator('button[type="submit"]').click()
 void uploadFilesViaCdp
 await session.stop()
 ```
