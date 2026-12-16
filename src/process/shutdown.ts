@@ -1,4 +1,4 @@
-import { NOOP_LOGGER } from '../contracts/logger.js'
+import { NOOP_LOGGER, redactProxyCredentials } from '../contracts/logger.js'
 import type { Logger } from '../contracts/logger.js'
 import { BrowserDeckError } from '../errors.js'
 
@@ -116,7 +116,7 @@ export class ShutdownController {
       } catch (error: unknown) {
         const normalized = error instanceof Error ? error : new Error(String(error))
         errors.push(normalized)
-        this.#logger.warn('Shutdown hook failed', { error: normalized.message })
+        this.#logger.warn('Shutdown hook failed', { error: redactProxyCredentials(normalized.message) })
       }
     }
 

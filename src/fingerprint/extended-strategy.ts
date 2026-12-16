@@ -20,13 +20,14 @@ const RUNTIME_CONFIG_FILE_NAME = 'runtime-config.json'
 /** Structural subset of `ExitIpResolver` required by `ExtendedParamsStrategy`. */
 export interface ExitIpResolverLike {
   resolveExitIp(options?: {
-    readonly cacheKey?: string
-    readonly useCache?: boolean
-    readonly signal?: AbortSignal
+    readonly cacheKey?: string | undefined
+    readonly proxy?: ParsedProxy | undefined
+    readonly useCache?: boolean | undefined
+    readonly signal?: AbortSignal | undefined
   }): Promise<string>
   lookupGeo(
     ip: string,
-    options?: { readonly useCache?: boolean; readonly signal?: AbortSignal },
+    options?: { readonly useCache?: boolean | undefined; readonly signal?: AbortSignal | undefined },
   ): Promise<ExitIpGeoInfo>
 }
 
@@ -229,7 +230,7 @@ export class ExtendedParamsStrategy implements LaunchStrategy {
       await mkdir(configDir, { recursive: true })
 
       const fingerprint = await this.#loadOrCreateFingerprint(fingerprintConfigPath, ctx, logger)
-      const geo = await this.#resolveExitIpInfo(profileId, ctx.signal, logger)
+      const geo = await this.#resolveExitIpInfo(profileId, ctx.upstreamProxy, ctx.signal, logger)
       const activeProxy = resolveActiveProxy(this.#useLocalTunnel, ctx)
       const proxyMeta = toNonSecretProxyMetadata(activeProxy, this.#useLocalTunnel)
       const timezone = ctx.launchOptions.timezone ?? geo.timezone ?? fingerprint.timezone
@@ -389,6 +390,7 @@ export class ExtendedParamsStrategy implements LaunchStrategy {
 
   async #resolveExitIpInfo(
     profileId: string,
+    proxy: ParsedProxy | undefined,
     signal: AbortSignal | undefined,
     logger: Logger,
   ): Promise<{ readonly exitIp?: string | undefined; readonly timezone?: string | undefined }> {
@@ -398,6 +400,7 @@ export class ExtendedParamsStrategy implements LaunchStrategy {
     try {
       const ip = await this.#exitIpResolver.resolveExitIp({
         cacheKey: profileId,
+        ...(proxy !== undefined ? { proxy } : {}),
         ...(signal !== undefined ? { signal } : {}),
       })
       try {

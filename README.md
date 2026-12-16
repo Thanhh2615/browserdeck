@@ -222,16 +222,16 @@ await profileStore.close()
 
 | Entrypoint | Format | Output | Declarations |
 | --- | --- | --- | --- |
-| `browserdeck` | ESM (`import`) | `dist/index.js` (`170.24 KB`) | `dist/index.d.ts` (`43.70 KB`) |
-| `browserdeck` | CJS (`require`) | `dist/index.cjs` (`171.68 KB`) | `dist/index.d.cts` (`43.70 KB`) |
-| `browserdeck/playwright` | ESM (`import`) | `dist/playwright/index.js` (`44.81 KB`) | `dist/playwright/index.d.ts` (`18.24 KB`) |
-| `browserdeck/playwright` | CJS (`require`) | `dist/playwright/index.cjs` (`45.31 KB`) | `dist/playwright/index.d.cts` (`18.24 KB`) |
-| `browserdeck/fingerprint` | ESM (`import`) | `dist/fingerprint/index.js` (`57.49 KB`) | `dist/fingerprint/index.d.ts` (`12.02 KB`) |
-| `browserdeck/fingerprint` | CJS (`require`) | `dist/fingerprint/index.cjs` (`57.74 KB`) | `dist/fingerprint/index.d.cts` (`12.02 KB`) |
-| `browserdeck/provision` | ESM (`import`) | `dist/provision/index.js` (`47.84 KB`) | `dist/provision/index.d.ts` (`4.97 KB`) |
-| `browserdeck/provision` | CJS (`require`) | `dist/provision/index.cjs` (`48.26 KB`) | `dist/provision/index.d.cts` (`4.97 KB`) |
-| `browserdeck/sqlite` | ESM (`import`) | `dist/sqlite/index.js` (`20.52 KB`) | `dist/sqlite/index.d.ts` (`2.85 KB`) |
-| `browserdeck/sqlite` | CJS (`require`) | `dist/sqlite/index.cjs` (`20.84 KB`) | `dist/sqlite/index.d.cts` (`2.85 KB`) |
+| `browserdeck` | ESM (`import`) | `dist/index.js` (`174.40 KB`) | `dist/index.d.ts` (`43.84 KB`) |
+| `browserdeck` | CJS (`require`) | `dist/index.cjs` (`175.86 KB`) | `dist/index.d.cts` (`43.84 KB`) |
+| `browserdeck/playwright` | ESM (`import`) | `dist/playwright/index.js` (`45.33 KB`) | `dist/playwright/index.d.ts` (`18.24 KB`) |
+| `browserdeck/playwright` | CJS (`require`) | `dist/playwright/index.cjs` (`45.83 KB`) | `dist/playwright/index.d.cts` (`18.24 KB`) |
+| `browserdeck/fingerprint` | ESM (`import`) | `dist/fingerprint/index.js` (`57.98 KB`) | `dist/fingerprint/index.d.ts` (`12.13 KB`) |
+| `browserdeck/fingerprint` | CJS (`require`) | `dist/fingerprint/index.cjs` (`58.23 KB`) | `dist/fingerprint/index.d.cts` (`12.13 KB`) |
+| `browserdeck/provision` | ESM (`import`) | `dist/provision/index.js` (`48.30 KB`) | `dist/provision/index.d.ts` (`4.97 KB`) |
+| `browserdeck/provision` | CJS (`require`) | `dist/provision/index.cjs` (`48.72 KB`) | `dist/provision/index.d.cts` (`4.97 KB`) |
+| `browserdeck/sqlite` | ESM (`import`) | `dist/sqlite/index.js` (`20.94 KB`) | `dist/sqlite/index.d.ts` (`2.85 KB`) |
+| `browserdeck/sqlite` | CJS (`require`) | `dist/sqlite/index.cjs` (`21.25 KB`) | `dist/sqlite/index.d.cts` (`2.85 KB`) |
 
 ## Documentation
 

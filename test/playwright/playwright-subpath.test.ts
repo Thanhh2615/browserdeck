@@ -672,6 +672,19 @@ describe('uploadFilesViaCdp', () => {
     )
     expect(errorCdp.detach).toHaveBeenCalledTimes(1)
   })
+
+  it('unwraps a ManagedPage proxy before calling context().newCDPSession()', async () => {
+    const { page, newCDPSession } = createFakePageBundle()
+    const managed = createManagedPage(page)
+
+    await uploadFilesViaCdp(managed, 'input[type="file"]', ['/virtual/proxied.bin'], {
+      validateFiles: false,
+    })
+
+    expect(newCDPSession).toHaveBeenCalledTimes(1)
+    expect(newCDPSession).toHaveBeenCalledWith(page)
+    expect(newCDPSession).not.toHaveBeenCalledWith(managed)
+  })
 })
 
 describe('CompatPageActions', () => {

@@ -1,3 +1,4 @@
+import { redactProxyCredentials } from '../contracts/logger.js'
 import type { BrowserEngineKind, ParsedProxy, WindowRect } from '../contracts/types.js'
 import { BrowserDeckError } from '../errors.js'
 import { formatProxyHost, toChromiumProxyScheme } from '../network/proxy-parser.js'
@@ -72,6 +73,24 @@ function sanitizeArg(raw: string): string {
 function getFlagName(arg: string): string {
   const eqIdx = arg.indexOf('=')
   return eqIdx === -1 ? arg : arg.slice(0, eqIdx)
+}
+
+function assertNoProxyServerCredentials(arg: string): void {
+  if (getFlagName(arg) !== '--proxy-server') {
+    return
+  }
+  const eqIdx = arg.indexOf('=')
+  if (eqIdx === -1) {
+    return
+  }
+  const value = unwrapMatchingQuotes(arg.slice(eqIdx + 1).trim())
+  if (value.includes('@') || redactProxyCredentials(arg) !== arg) {
+    throw new BrowserDeckError(
+      'ARG_POLICY_VIOLATION',
+      'Launch argument --proxy-server must not contain embedded proxy credentials',
+      { phase: 'arg-validation' },
+    )
+  }
 }
 
 function hasNonEmptyFlagValue(args: readonly string[], targetFlag: string): boolean {
@@ -206,6 +225,7 @@ export class BrowserArgPolicy {
       if (clean.length === 0 || blockedSet.has(getFlagName(clean))) {
         continue
       }
+      assertNoProxyServerCredentials(clean)
       sanitizedInput.push(clean)
     }
 
@@ -274,6 +294,7 @@ export function validateLaunchArgs(args: readonly string[]): readonly string[] {
     }
 
     const flag = getFlagName(arg)
+    assertNoProxyServerCredentials(arg)
     const eqIdx = arg.indexOf('=')
     const value = eqIdx === -1 ? '' : unwrapMatchingQuotes(arg.slice(eqIdx + 1).trim()).trim()
 

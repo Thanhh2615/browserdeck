@@ -180,4 +180,42 @@ describe('validateLaunchArgs', () => {
       }
     }
   })
+
+  it('rejects caller-supplied --proxy-server flags containing embedded credentials without leaking them', () => {
+    const policy = new BrowserArgPolicy()
+    const secret = 'SuperSecretPass99'
+    const credFlags = [
+      `--proxy-server=http://alice:${secret}@proxy.example.com:8080`,
+      `--proxy-server=http=http://alice:${secret}@h1.example.com:8080;https=clean.example.com:8443`,
+      `--proxy-server=alice:${secret}@proxy.example.com:8080`,
+      `--proxy-server=proxy.example.com:8080:alice:${secret}`,
+    ]
+
+    for (const flag of credFlags) {
+      let applyErr: unknown
+      try {
+        policy.apply({
+          engine: 'chromium',
+          args: [flag],
+          userDataDir: '/tmp/profile-sec',
+          debugPort: 9222,
+        })
+      } catch (error: unknown) {
+        applyErr = error
+      }
+      expect(applyErr).toBeInstanceOf(BrowserDeckError)
+      expect((applyErr as BrowserDeckError).code).toBe('ARG_POLICY_VIOLATION')
+      expect((applyErr as BrowserDeckError).message).not.toContain(secret)
+
+      let validateErr: unknown
+      try {
+        validateLaunchArgs(['--user-data-dir=/tmp/profile-sec', '--remote-debugging-port=9222', flag])
+      } catch (error: unknown) {
+        validateErr = error
+      }
+      expect(validateErr).toBeInstanceOf(BrowserDeckError)
+      expect((validateErr as BrowserDeckError).code).toBe('ARG_POLICY_VIOLATION')
+      expect((validateErr as BrowserDeckError).message).not.toContain(secret)
+    }
+  })
 })

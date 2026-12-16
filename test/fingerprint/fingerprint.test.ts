@@ -529,6 +529,61 @@ describe('ExtendedParamsStrategy', () => {
     expect(decodeExt(strategy.buildArgs(ctxA))['exitIp']).toBeUndefined()
     expect(decodeExt(strategy.buildArgs(ctxB))['exitIp']).toBe('93.184.216.34')
   })
+
+  it('forwards upstreamProxy to ExitIpResolver and never leaks host direct IP into proxied profiles', async () => {
+    const dir = await createTempDir()
+    const upstreamProxy = {
+      protocol: 'http' as const,
+      host: 'proxy.example.com',
+      port: 8080,
+      username: 'alice',
+      password: 'secret-value',
+    }
+    const resolveExitIp = vi.fn(async () => '198.51.100.42')
+    const lookupGeo = vi.fn(async (ip: string) => ({ ip, timezone: 'Europe/Berlin' }))
+    const customStrategy = new ExtendedParamsStrategy({
+      os: 'win',
+      seed: 'proxy-geo-check',
+      exitIpResolver: { resolveExitIp, lookupGeo },
+    })
+
+    const ctx = createLaunchContext(dir, {
+      profileId: 'proxied-geo-1',
+      upstreamProxy,
+      effectiveProxy: { protocol: 'http', host: '127.0.0.1', port: 43210 },
+    })
+    await customStrategy.beforeMake(ctx)
+
+    expect(resolveExitIp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cacheKey: 'proxied-geo-1',
+        proxy: upstreamProxy,
+      }),
+    )
+
+    // With a default direct-host ExitIpResolver (no custom proxy-aware fetcher), it must NOT query host IP
+    const dirDirect = await createTempDir()
+    const logger = createSpyLogger()
+    const defaultResolver = new ExitIpResolver()
+    const guardedStrategy = new ExtendedParamsStrategy({
+      os: 'win',
+      seed: 'proxy-geo-guard',
+      exitIpResolver: defaultResolver,
+      logger,
+    })
+    const ctx2 = createLaunchContext(dirDirect, {
+      profileId: 'proxied-geo-2',
+      upstreamProxy,
+      effectiveProxy: { protocol: 'http', host: '127.0.0.1', port: 43211 },
+      logger,
+    })
+    await guardedStrategy.beforeMake(ctx2)
+    const runtimeConfig = JSON.parse(
+      await readFile(join(dirDirect, 'fingerprint-config', 'runtime-config.json'), 'utf8'),
+    ) as Record<string, unknown>
+    expect(runtimeConfig['exitIp']).toBeUndefined()
+    expect(logger.warn).toHaveBeenCalled()
+  })
 })
 
 describe('RemoteSyncStrategy', () => {

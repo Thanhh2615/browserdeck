@@ -36,14 +36,28 @@ const HOST_PORT_PATTERN = /^(?:\[[0-9a-fA-F:]+\]|[a-zA-Z0-9.-]+):\d{1,5}$/
 const HOST_LABEL_PATTERN = /^(?:[a-zA-Z0-9-]+\.)+[a-zA-Z0-9-]+$|^[a-zA-Z][a-zA-Z0-9-]{2,}$/
 const PORT_DIGITS_PATTERN = /^\d{1,5}$/
 
+function isProxyListSegment(segment: string): boolean {
+  return (
+    segment.includes('://') ||
+    segment.includes('@') ||
+    segment.includes('=') ||
+    HOST_PORT_PATTERN.test(segment)
+  )
+}
+
 function redactToken(token: string): string {
-  if (token.includes('://')) {
-    if (token.includes(';') || token.includes(',')) {
-      return token
-        .split(/([,;])/)
+  if (token.includes(';') || token.includes(',')) {
+    const parts = token.split(/([,;])/)
+    const proxyLikeCount = parts.filter(
+      (segment) => segment !== ';' && segment !== ',' && isProxyListSegment(segment),
+    ).length
+    if (token.includes('://') || proxyLikeCount >= 2) {
+      return parts
         .map((segment) => (segment === ';' || segment === ',' ? segment : redactToken(segment)))
         .join('')
     }
+  }
+  if (token.includes('://')) {
     return token
   }
 
@@ -59,13 +73,15 @@ function redactToken(token: string): string {
     }
   }
 
-  const eqIndex = core.indexOf('=')
-  if (eqIndex > 0) {
+  let eqIndex = core.indexOf('=')
+  while (eqIndex > 0) {
     const prefix = core.slice(0, eqIndex)
-    if (!prefix.includes(':') && !prefix.includes('@') && /^[a-zA-Z0-9_.-]+$/.test(prefix)) {
-      leading += `${prefix}=`
-      core = core.slice(eqIndex + 1)
+    if (prefix.includes(':') || prefix.includes('@') || !/^[a-zA-Z0-9_.-]+$/.test(prefix)) {
+      break
     }
+    leading += `${prefix}=`
+    core = core.slice(eqIndex + 1)
+    eqIndex = core.indexOf('=')
   }
 
   const atIndex = core.lastIndexOf('@')

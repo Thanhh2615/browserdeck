@@ -390,7 +390,7 @@ export class ProcessManager {
         this.#logger.warn('Transient CDP failure during launch; retrying once', {
           profileId: config.profileId,
           attempt: attempt + 1,
-          error: error.error.message,
+          error: redactProxyCredentials(error.error.message),
         })
         if (this.#orphanReaper !== undefined) {
           await this.#orphanReaper.killOrphanByProfile(config.userDataDir, { bypassCache: true }).catch(() => undefined)
@@ -500,7 +500,7 @@ export class ProcessManager {
       this.#logger.warn('Managed browser process emitted runtime error', {
         profileId: info.profileId,
         pid: info.pid,
-        error: error.message,
+        error: redactProxyCredentials(error.message),
       })
     }
     child.on('error', onRuntimeError)

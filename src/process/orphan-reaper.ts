@@ -1,9 +1,12 @@
 import { Buffer } from 'node:buffer'
 import { execFile } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { readFile, unlink } from 'node:fs/promises'
+import { request as httpRequest } from 'node:http'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { NOOP_LOGGER } from '../contracts/logger.js'
+import { NOOP_LOGGER, redactProxyCredentials } from '../contracts/logger.js'
 import type { Logger } from '../contracts/logger.js'
 import { BrowserDeckError } from '../errors.js'
 import { defaultIsProcessAlive, normalizeLockTargetKey } from './profile-lock.js'
@@ -13,6 +16,7 @@ const execFileAsync = promisify(execFile)
 const DEFAULT_CACHE_TTL_MS = 5_000
 const DEFAULT_QUERY_TIMEOUT_MS = 15_000
 const DEFAULT_KILL_TIMEOUT_MS = 10_000
+const DEFAULT_CDP_CLOSE_TIMEOUT_MS = 2_000
 const MAX_QUERY_BUFFER_BYTES = 16 * 1024 * 1024
 
 const STALE_PROFILE_ARTIFACTS = [
@@ -300,6 +304,64 @@ async function readDevToolsActivePort(
  * combining graceful `DevToolsActivePort` close, whitelisted OS scan, newest-seq caching,
  * and stale profile lock artifact cleanup.
  */
+/** Sends a minimal RFC 6455 `Browser.close` CDP command over loopback without external deps. */
+function defaultCdpGracefulClose(port: number, wsPath: string): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    let settled = false
+    const finish = (ok: boolean): void => {
+      if (settled) {
+        return
+      }
+      settled = true
+      clearTimeout(timer)
+      resolve(ok)
+    }
+    const req = httpRequest({
+      host: '127.0.0.1',
+      port,
+      path: wsPath.startsWith('/') ? wsPath : `/${wsPath}`,
+      method: 'GET',
+      headers: {
+        Connection: 'Upgrade',
+        Upgrade: 'websocket',
+        'Sec-WebSocket-Version': '13',
+        'Sec-WebSocket-Key': randomBytes(16).toString('base64'),
+      },
+    })
+    const timer = setTimeout(() => {
+      req.destroy()
+      finish(false)
+    }, DEFAULT_CDP_CLOSE_TIMEOUT_MS)
+    timer.unref()
+
+    req.once('upgrade', (_res, socket) => {
+      const payload = Buffer.from('{"id":1,"method":"Browser.close"}', 'utf8')
+      const mask = randomBytes(4)
+      const frame = Buffer.alloc(6 + payload.length)
+      frame[0] = 0x81
+      frame[1] = 0x80 | payload.length
+      mask.copy(frame, 2)
+      for (let i = 0; i < payload.length; i += 1) {
+        frame[6 + i] = (payload[i] ?? 0) ^ (mask[i % 4] ?? 0)
+      }
+      socket.once('data', () => {
+        socket.destroy()
+        finish(true)
+      })
+      socket.once('end', () => finish(true))
+      socket.once('close', () => finish(true))
+      socket.once('error', () => finish(false))
+      socket.write(frame)
+    })
+    req.once('response', (res) => {
+      res.resume()
+      finish(false)
+    })
+    req.once('error', () => finish(false))
+    req.end()
+  })
+}
+
 export class OrphanReaper {
   readonly #queryProcesses: ProcessQueryRunner
   readonly #killProcess: ProcessKiller
@@ -321,7 +383,7 @@ export class OrphanReaper {
       (options?.allowedExecutables ?? DEFAULT_ALLOWED_EXECUTABLES).map(normalizeExecutableName),
     )
     this.#cacheTtlMs = options?.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS
-    this.#cdpGracefulClose = options?.cdpGracefulClose
+    this.#cdpGracefulClose = options?.cdpGracefulClose ?? defaultCdpGracefulClose
     this.#logger = options?.logger ?? NOOP_LOGGER
     this.#now = options?.now ?? Date.now
     this.#platform = options?.platform ?? process.platform
@@ -333,7 +395,11 @@ export class OrphanReaper {
     options?: KillOrphanOptions,
   ): Promise<KillOrphanResult> {
     const bypassCache = options?.bypassCache === true
-    if (!bypassCache && this.#cdpGracefulClose !== undefined) {
+    if (
+      !bypassCache &&
+      this.#cdpGracefulClose !== undefined &&
+      existsSync(join(profileDir, 'DevToolsActivePort'))
+    ) {
       if (await this.#tryGracefulCdpClose(profileDir)) {
         await this.cleanupStaleArtifacts(profileDir).catch(() => undefined)
         return { killedPids: [], usedCdpClose: true }
@@ -364,7 +430,7 @@ export class OrphanReaper {
         this.#logger.warn('Failed to kill orphan browser process', {
           pid,
           profileDir,
-          error: error instanceof Error ? error.message : String(error),
+          error: redactProxyCredentials(error instanceof Error ? error.message : String(error)),
         })
       }
     }
@@ -384,7 +450,7 @@ export class OrphanReaper {
         if (getErrnoCode(error) !== 'ENOENT') {
           this.#logger.warn('Failed to remove stale profile artifact', {
             artifactPath,
-            error: error instanceof Error ? error.message : String(error),
+            error: redactProxyCredentials(error instanceof Error ? error.message : String(error)),
           })
         }
       }
@@ -406,7 +472,7 @@ export class OrphanReaper {
       this.#logger.debug('Graceful CDP orphan close failed; falling back to process scan', {
         profileDir,
         port: activePort.port,
-        error: error instanceof Error ? error.message : String(error),
+        error: redactProxyCredentials(error instanceof Error ? error.message : String(error)),
       })
       return false
     }

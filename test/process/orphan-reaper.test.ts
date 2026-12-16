@@ -282,4 +282,74 @@ describe('OrphanReaper', () => {
     expect(killProcess).not.toHaveBeenCalledWith(305, expect.anything())
     expect(killProcess).not.toHaveBeenCalledWith(306, expect.anything())
   })
+
+  it('uses built-in default CDP graceful Browser.close over DevToolsActivePort without custom callback', async () => {
+    const { createHash } = await import('node:crypto')
+    const { createServer } = await import('node:http')
+
+    const receivedCommands: string[] = []
+    const server = createServer()
+    server.on('upgrade', (req, socket) => {
+      const key = req.headers['sec-websocket-key']
+      if (typeof key !== 'string') {
+        socket.destroy()
+        return
+      }
+      const accept = createHash('sha1')
+        .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+        .digest('base64')
+      socket.write(
+        'HTTP/1.1 101 Switching Protocols\r\n' +
+          'Upgrade: websocket\r\n' +
+          'Connection: Upgrade\r\n' +
+          `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+      )
+      socket.on('data', (chunk: Buffer) => {
+        if (chunk.length < 6) {
+          return
+        }
+        const secondByte = chunk[1] ?? 0
+        const masked = (secondByte & 0x80) !== 0
+        const len = secondByte & 0x7f
+        if (!masked || len >= 126 || chunk.length < 6 + len) {
+          return
+        }
+        const mask = chunk.subarray(2, 6)
+        const payload = Buffer.alloc(len)
+        for (let i = 0; i < len; i += 1) {
+          payload[i] = (chunk[6 + i] ?? 0) ^ (mask[i % 4] ?? 0)
+        }
+        const text = payload.toString('utf8')
+        receivedCommands.push(text)
+        const reply = Buffer.from('{"id":1,"result":{}}', 'utf8')
+        socket.write(Buffer.concat([Buffer.from([0x81, reply.length]), reply]))
+        socket.end()
+      })
+    })
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+    try {
+      const address = server.address()
+      if (address === null || typeof address === 'string') {
+        throw new Error('Expected TCP port')
+      }
+      const profileDir = await createProfileDir()
+      await writeFile(
+        join(profileDir, 'DevToolsActivePort'),
+        `${address.port}\n/devtools/browser/default-cdp-test`,
+        'utf8',
+      )
+
+      const queryProcesses = vi.fn().mockResolvedValue([])
+      const reaper = new OrphanReaper({ queryProcesses })
+      const result = await reaper.killOrphanByProfile(profileDir)
+
+      expect(result.usedCdpClose).toBe(true)
+      expect(receivedCommands).toHaveLength(1)
+      expect(JSON.parse(receivedCommands[0] ?? '{}')).toEqual({ id: 1, method: 'Browser.close' })
+      expect(queryProcesses).not.toHaveBeenCalled()
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
 })

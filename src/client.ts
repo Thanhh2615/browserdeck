@@ -1,4 +1,4 @@
-import type { ProfileStore } from './contracts/adapter.js'
+import type { BrowserSession, ProfileStore } from './contracts/adapter.js'
 import { NOOP_LOGGER } from './contracts/logger.js'
 import type { Logger } from './contracts/logger.js'
 import type {
@@ -23,6 +23,7 @@ import type { ExitIpResolverOptions } from './network/exit-ip.js'
 import { HttpAuthTunnelRegistry } from './network/http-auth-tunnel.js'
 import { SocksTunnelManager } from './network/socks-tunnel.js'
 import { ProcessManager } from './process/launcher.js'
+import { OrphanReaper } from './process/orphan-reaper.js'
 import { ShutdownController } from './process/shutdown.js'
 
 /** Configuration options for `BrowserDeck` and `createBrowserDeck`. */
@@ -34,11 +35,12 @@ export interface BrowserDeckOptions {
   readonly exitIpOptions?: ExitIpResolverOptions | undefined
   readonly profileStore?: ProfileStore | undefined
   readonly processManager?: ProcessManager | undefined
+  readonly orphanReaper?: OrphanReaper | undefined
 }
 
 /** Result returned by `BrowserDeck.launch`. */
 export interface BrowserDeckLaunchResult<TBrowser = unknown, TPage = unknown> {
-  readonly session: StandardBrowserSession<TBrowser, TPage>
+  readonly session: BrowserSession<TBrowser, TPage>
   readonly browser: TBrowser
   readonly page: TPage
   readonly debugPort: number
@@ -60,6 +62,7 @@ export class BrowserDeck {
   readonly #shutdown: ShutdownController
   readonly #httpTunnelRegistry: HttpAuthTunnelRegistry
   readonly #socksTunnelManager: SocksTunnelManager
+  readonly #orphanReaper: OrphanReaper
   readonly #processManager: ProcessManager
   readonly #positionManager: PositionManager | undefined
   readonly #exitIpResolver: ExitIpResolver
@@ -68,7 +71,7 @@ export class BrowserDeck {
   readonly #registry: ProviderRegistry
   readonly #stopSemaphore: StopSemaphore
   readonly #lockDir: string | undefined
-  readonly #sessions = new Map<string, StandardBrowserSession>()
+  readonly #sessions = new Map<string, BrowserSession>()
   readonly #launchingProfiles = new Set<string>()
   readonly #tunnelsView: BrowserDeckTunnels
 
@@ -77,9 +80,14 @@ export class BrowserDeck {
     this.#shutdown = new ShutdownController(this.#logger)
     this.#httpTunnelRegistry = new HttpAuthTunnelRegistry(this.#logger)
     this.#socksTunnelManager = new SocksTunnelManager(this.#logger)
+    this.#orphanReaper = options?.orphanReaper ?? new OrphanReaper({ logger: this.#logger })
     this.#processManager =
       options?.processManager ??
-      new ProcessManager({ shutdown: this.#shutdown, logger: this.#logger })
+      new ProcessManager({
+        shutdown: this.#shutdown,
+        orphanReaper: this.#orphanReaper,
+        logger: this.#logger,
+      })
     this.#positionManager =
       options?.monitors !== undefined
         ? new PositionManager({
@@ -116,7 +124,7 @@ export class BrowserDeck {
       await this.#processManager.terminateAll()
     })
     this.#shutdown.onShutdown(() => {
-      this.#positionManager?.destroy()
+      this.#positionManager?.releaseAll()
     })
   }
 
@@ -164,17 +172,27 @@ export class BrowserDeck {
     this.#registry.register(engine, factory, options)
   }
 
-  /** Validates `config` at the boundary and constructs a managed `StandardBrowserSession`. */
+  /**
+   * Validates `config` at the boundary and constructs a managed session,
+   * dispatching to a registered `ProviderFactory` for `launchOptions.engine` when present.
+   */
   createSession<TBrowser = unknown, TPage = unknown>(
     config: BrowserSessionConfig<TBrowser, TPage>,
-  ): StandardBrowserSession<TBrowser, TPage> {
+  ): BrowserSession<TBrowser, TPage> {
     validateSessionConfig(config)
+    const effectiveConfig: BrowserSessionConfig<TBrowser, TPage> = {
+      ...config,
+      logger: config.logger ?? this.#logger,
+    }
+    const engine = config.launchOptions.engine ?? 'chromium'
+    const registeredFactory = this.#registry.get<TBrowser, TPage>(engine)
+    if (registeredFactory !== undefined) {
+      return registeredFactory(effectiveConfig)
+    }
+
     const profileId = config.launchOptions.profileId
     const created: StandardBrowserSession<TBrowser, TPage> = new StandardBrowserSession(
-      {
-        ...config,
-        logger: config.logger ?? this.#logger,
-      },
+      effectiveConfig,
       {
         httpTunnelRegistry: this.#httpTunnelRegistry,
         socksTunnelManager: this.#socksTunnelManager,
@@ -185,7 +203,7 @@ export class BrowserDeck {
         lockDir: this.#lockDir,
         stopSemaphore: this.#stopSemaphore,
         onStopped: (): void => {
-          if (this.#sessions.get(profileId) === (created as unknown as StandardBrowserSession)) {
+          if (this.#sessions.get(profileId) === (created as unknown as BrowserSession)) {
             this.#sessions.delete(profileId)
           }
         },
@@ -209,7 +227,7 @@ export class BrowserDeck {
       )
     }
 
-    const tracked = session as unknown as StandardBrowserSession
+    const tracked = session as unknown as BrowserSession
     this.#launchingProfiles.add(profileId)
     this.#sessions.set(profileId, tracked)
     try {

@@ -13,7 +13,7 @@ Complete public API reference for all five `browserdeck` entrypoints.
   - **Getters:** `shutdown: ShutdownController`, `processes: ProcessManager`, `positions: PositionManager | undefined`, `tunnels: BrowserDeckTunnels` (`{ http, socks }`), `exitIp: ExitIpResolver`, `registry: ProviderRegistry`, `profileStore: ProfileStore`
   - **Methods:**
     - `registerProvider<TBrowser, TPage>(engine, factory, options?)`
-    - `createSession<TBrowser, TPage>(config: BrowserSessionConfig<TBrowser, TPage>): StandardBrowserSession<TBrowser, TPage>`
+    - `createSession<TBrowser, TPage>(config: BrowserSessionConfig<TBrowser, TPage>): BrowserSession<TBrowser, TPage>` (dispatches to a registered `ProviderFactory` for `launchOptions.engine` when present, otherwise constructs `StandardBrowserSession`)
     - `launch<TBrowser, TPage>(config: BrowserSessionConfig<TBrowser, TPage>): Promise<BrowserDeckLaunchResult<TBrowser, TPage>>`
     - `stop(profileId: string): Promise<void>`
     - `stopAll(): Promise<void>`
@@ -71,7 +71,7 @@ Complete public API reference for all five `browserdeck` entrypoints.
   - `formatProxyHost(host: string): string`
 - **Exit IP & GeoIP (`exit-ip.ts`):**
   - `isPrivateOrReservedIp(ip: string): boolean`
-  - `class ExitIpResolver` (`resolveExitIp(options?)`, `lookupGeo(ip, options?)`, `clearCache()`, `getCacheSize()`)
+  - `class ExitIpResolver` (`resolveExitIp(options?)`, `lookupGeo(ip, options?)`, `clearCache()`, `getCacheSize()`) - when `proxy` is passed (including via `LaunchOptions.verifyProxy: true` or `ExtendedParamsStrategy`), fails closed with `INVALID_CONFIG` unless a proxy-aware `fetcher` is configured so the host's direct IP is never leaked.
   - Types: `ExitIpResolverOptions`, `ExitIpGeoInfo`, `ExitIpFetcher`, `DnsLookupFn`
 - **HTTP Auth Tunnel (`http-auth-tunnel.ts`):**
   - `class HttpAuthTunnel` (`localHost`, `localPort`, `isRunning`, `start()`, `stop()`)
@@ -93,8 +93,8 @@ Complete public API reference for all five `browserdeck` entrypoints.
 
 - **Grid (`monitor-grid.ts`):** `class MultiMonitorCalculator` (`calculateAllPositions(limit)`, `getPositionsPerLayer()`, `getStats()`), types `MonitorGridOptions`, `MonitorGridStats`.
 - **Pool & Manager (`position-pool.ts`):**
-  - `class PositionPool` (`acquire(key, options?)`, `release(key)`, `getStats()`, `destroy()`)
-  - `class PositionManager` (`configure(config)`, `acquire(key, options?)`, `release(key)`, `destroy()`, `getStats()`)
+  - `class PositionPool` (`acquire(key, options?)`, `release(key)`, `releaseAll()`, `getStats()`, `destroy()`)
+  - `class PositionManager` (`configure(config)`, `acquire(key, options?)`, `release(key)`, `releaseAll()`, `destroy()`, `getStats()`)
   - Types: `PositionAcquireOptions`, `PositionPoolOptions`, `PositionPoolStats`, `PositionManagerConfig`, `PositionManagerStats`.
 
 ---
@@ -109,9 +109,9 @@ Requires optional peer dependency `playwright-core >= 1.50.0`.
 - `MAX_ACTION_HISTORY = 200`
 - `createManagedPage(page: Page): ManagedPage` (cached per `Page` via `WeakMap`; exposes `smartActions`, `actionMonitor`, `compatActions`, `cdpUpload`, `dispose`)
 - `class ActionExecutionTracker` (`static forPage(page)`, `track(name, fn, options?)`, `subscribe(listener)`, `getSnapshot()`, `getHistory()`, `clearHistory()`, `dispose()`)
-- `class SmartActions` & `class SmartLocator` (native Playwright locators, typed `fnFilters` preserved across chains, zero dynamic string evaluation)
-- `uploadFilesViaCdp(page, selector, files, options?)` (CDP `DOM.setFileInputFiles` supporting large files)
-- `class CompatPageActions` (concise compatibility wrapper delegating to `SmartActions` and `uploadFilesViaCdp`)
+- `class SmartActions` & `class SmartLocator` (native Playwright locators, typed `fnFilters` preserved across chains and evaluated against final resolved candidates - use native `filter({ has, hasText })` for ancestor filtering, zero dynamic string evaluation)
+- `uploadFilesViaCdp(page, selector, files, options?)` (CDP `DOM.setFileInputFiles` supporting large files; automatically unwraps `ManagedPage` proxies)
+- `class CompatPageActions` (concise compatibility wrapper backed directly by Playwright `Page.locator`/`goto`, `ActionExecutionTracker`, and `uploadFilesViaCdp`)
 - **Types:** `PlaywrightCdpAdapterOptions`, `PlaywrightProcessManager`, `ConnectOverCdpFn`, `AcquirePageOptions`, `ProxyAuthCredentials`, `EmulationOverrideOptions`, `ManagedPage`, `ManagedPageExtensions`, `ActionRecord`, `ActionRecordListener`, `ActionSnapshot`, `ActionStatus`, `TrackActionOptions`, `SmartClickOptions`, `SmartFillOptions`, `SmartFilterFn`, `SmartGotoOptions`, `SmartLocatorFilterOptions`, `SmartTypeOptions`, `SmartUploadOptions`, `SmartWaitForOptions`, `CdpUploadOptions`, `UploadFilesViaCdpOptions`, `CompatClickOptions`, `CompatFillOptions`, `CompatNavigateOptions`, `CompatPressOptions`, `CompatTypeOptions`, `CompatUploadOptions`.
 
 ---

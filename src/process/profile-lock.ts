@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, posix, win32 } from 'node:path'
-import { NOOP_LOGGER } from '../contracts/logger.js'
+import { NOOP_LOGGER, redactProxyCredentials } from '../contracts/logger.js'
 import type { Logger } from '../contracts/logger.js'
 import { BrowserDeckError, isBrowserDeckError } from '../errors.js'
 
@@ -362,7 +362,7 @@ function createLockHandle(
       if (getErrnoCode(error) !== 'ENOENT') {
         logger.debug('Profile lock heartbeat update skipped', {
           lockFilePath,
-          error: error instanceof Error ? error.message : String(error),
+          error: redactProxyCredentials(error instanceof Error ? error.message : String(error)),
         })
       }
     }
@@ -408,7 +408,7 @@ function createLockHandle(
         if (getErrnoCode(error) !== 'ENOENT') {
           logger.warn('Failed to release profile lock', {
             lockFilePath,
-            error: error instanceof Error ? error.message : String(error),
+            error: redactProxyCredentials(error instanceof Error ? error.message : String(error)),
           })
         }
       }

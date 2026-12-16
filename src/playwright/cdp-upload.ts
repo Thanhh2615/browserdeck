@@ -3,6 +3,7 @@ import { access, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Page } from 'playwright-core'
 import { BrowserDeckError } from '../errors.js'
+import { unwrapRawPage } from './tracker.js'
 import type { ActionExecutionTracker } from './tracker.js'
 
 /** Structured option payload for CDP file uploads. */
@@ -87,7 +88,8 @@ export async function uploadFilesViaCdp(
       }
     }
 
-    const cdpSession = await page.context().newCDPSession(page)
+    const rawPage = unwrapRawPage(page)
+    const cdpSession = await rawPage.context().newCDPSession(rawPage)
     try {
       const { root } = await cdpSession.send('DOM.getDocument')
       const { nodeId } = await cdpSession.send('DOM.querySelector', {

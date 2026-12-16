@@ -222,6 +222,23 @@ export class PositionPool {
     }
   }
 
+  /** Releases all occupied slots and rejects pending waiters while keeping the pool reusable. */
+  releaseAll(): void {
+    const pending = this.#waiters.splice(0, this.#waiters.length)
+    this.#waiterByKey.clear()
+    this.#occupiedByKey.clear()
+    this.#occupiedSlots.clear()
+
+    const isShutdown = this.#shutdown?.isShuttingDown === true
+    for (const entry of pending) {
+      entry.cleanupShutdown()
+      const error = isShutdown
+        ? this.#createAbortError(entry.key, this.#shutdown?.signal.reason)
+        : layoutError('LAYOUT_UNAVAILABLE', 'Position pool slots released', entry.key)
+      this.#rejectSubscribers(entry, error)
+    }
+  }
+
   /** Permanently destroys the pool, clears timers/listeners, and rejects all pending waiters. */
   destroy(): void {
     if (this.#destroyed) {
@@ -451,6 +468,11 @@ export class PositionManager {
   /** Releases the window rect currently assigned to `key`. */
   release(key: string): boolean {
     return this.#pool?.release(key) ?? false
+  }
+
+  /** Releases all occupied slots and pending waiters while keeping the manager configured. */
+  releaseAll(): void {
+    this.#pool?.releaseAll()
   }
 
   /** Destroys the active pool and clears manager state. */

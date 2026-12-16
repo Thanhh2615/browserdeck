@@ -248,6 +248,23 @@ describe('redactProxyCredentials', () => {
     expect(redactProxyCredentials('http://h1:80;u2:p2@h2:8443')).toBe(
       'http://h1:80;***:***@h2:8443',
     )
+
+    // Scheme-less multi-scheme Chromium --proxy-server forms (Standards Hard #1)
+    expect(
+      redactProxyCredentials(
+        '--proxy-server=http=user1:secret1@h1.example.com:8080;https=clean.example.com:8443',
+      ),
+    ).toBe('--proxy-server=http=***:***@h1.example.com:8080;https=clean.example.com:8443')
+
+    expect(
+      redactProxyCredentials(
+        '--proxy-server=http=h1.example.com:8080:user1:secret1;https=clean.example.com:8443',
+      ),
+    ).toBe('--proxy-server=http=h1.example.com:8080:***:***;https=clean.example.com:8443')
+
+    expect(
+      redactProxyCredentials('u1:p1@h1.example.com:8080,u2:p2@h2.example.com:8443'),
+    ).toBe('***:***@h1.example.com:8080,***:***@h2.example.com:8443')
   })
 
   it('redacts host:port:user:pass including colons inside password and IPv6 hosts', () => {
@@ -601,6 +618,72 @@ describe('ProviderRegistry and BrowserDeck facade', () => {
     await deck.stop('direct-stop-prof')
     await deck.stopAll()
     expect(stopSpy).not.toHaveBeenCalled()
+    await deck.shutdownAll()
+  })
+
+  it('dispatches createSession() and launch() through registerProvider() and preserves reversible layout after shutdown.reset()', async () => {
+    const deck = createBrowserDeck({
+      monitors: [{ width: 1280, height: 760, columns: 2, rows: 1, taskBarHeight: 40 }],
+    })
+
+    // Reversible shutdown must NOT destroy configured PositionManager permanently
+    await deck.positions?.acquire('pre-shutdown')
+    await deck.shutdownAll()
+    expect(deck.positions?.getStats().configured).toBe(true)
+    expect(deck.positions?.getStats().pool.occupied).toBe(0)
+
+    deck.shutdown.reset()
+    const postResetRect = await deck.positions?.acquire('post-reset')
+    expect(postResetRect).toEqual({ x: 0, y: 0, width: 640, height: 720 })
+
+    // registerProvider() factory must be invoked by createSession() and launch()
+    const customStop = vi.fn(async () => undefined)
+    let customRunning = false
+    const factory = vi.fn((config: BrowserSessionConfig<{ readonly custom: true }, { readonly pageId: string }>) => ({
+      profileId: config.launchOptions.profileId,
+      get isRunning(): boolean {
+        return customRunning
+      },
+      async start() {
+        customRunning = true
+        return {
+          browser: { custom: true as const },
+          page: { pageId: 'custom-page' },
+          debugPort: config.launchOptions.debugPort ?? 19555,
+        }
+      },
+      async stop() {
+        customRunning = false
+        await customStop()
+      },
+    }))
+
+    deck.registerProvider('custom', factory)
+    const launched = await deck.launch({
+      launchOptions: {
+        profileId: 'custom-engine-prof',
+        engine: 'custom',
+        executablePath: '/usr/bin/custom-browser',
+        userDataDir: '/tmp/browserdeck-custom-prof',
+        debugPort: 19555,
+      },
+      adapter: {
+        name: 'unused',
+        async launch() {
+          throw new Error('should not call default adapter when custom provider is registered')
+        },
+        async acquirePage() {
+          return { pageId: 'unused' }
+        },
+        async close() {},
+      },
+    })
+
+    expect(factory).toHaveBeenCalledTimes(1)
+    expect(launched.browser).toEqual({ custom: true })
+    expect(launched.page).toEqual({ pageId: 'custom-page' })
+    await deck.stop('custom-engine-prof')
+    expect(customStop).toHaveBeenCalledTimes(1)
     await deck.shutdownAll()
   })
 })

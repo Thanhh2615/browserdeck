@@ -409,4 +409,26 @@ describe('PositionManager', () => {
     expect(manager.getStats().configured).toBe(false)
     await expect(manager.acquire('p4')).rejects.toMatchObject({ code: 'LAYOUT_UNAVAILABLE' })
   })
+
+  it('supports reversible releaseAll() clearing slots/waiters while keeping manager reusable after shutdown.reset()', async () => {
+    const shutdown = new ShutdownController()
+    const manager = new PositionManager({
+      monitors: [{ width: 1280, height: 760, columns: 1, rows: 1, taskBarHeight: 40 }],
+      maxPositions: 1,
+      shutdown,
+    })
+
+    const rect1 = await manager.acquire('p1')
+    expect(rect1).toEqual({ x: 0, y: 0, width: 1280, height: 720 })
+    const waiting = manager.acquire('p2')
+
+    manager.releaseAll()
+    await expect(waiting).rejects.toMatchObject({ code: 'LAYOUT_UNAVAILABLE' })
+    expect(manager.getStats().configured).toBe(true)
+    expect(manager.getStats().pool).toEqual({ total: 1, occupied: 0, available: 1, waiting: 0 })
+
+    // Remains usable immediately without reconfiguring
+    const rect2 = await manager.acquire('p3')
+    expect(rect2).toEqual({ x: 0, y: 0, width: 1280, height: 720 })
+  })
 })

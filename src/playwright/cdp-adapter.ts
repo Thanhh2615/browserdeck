@@ -1,7 +1,7 @@
 import { chromium } from 'playwright-core'
 import type { Browser, CDPSession, Page } from 'playwright-core'
 import type { BrowserControlAdapter, LaunchedBrowserHandle } from '../contracts/adapter.js'
-import { NOOP_LOGGER } from '../contracts/logger.js'
+import { NOOP_LOGGER, redactProxyCredentials } from '../contracts/logger.js'
 import type { Logger } from '../contracts/logger.js'
 import type { BrowserLaunchConfig } from '../contracts/types.js'
 import { BrowserDeckError, isBrowserDeckError } from '../errors.js'
@@ -389,7 +389,7 @@ export class PlaywrightCdpAdapter implements BrowserControlAdapter<Browser, Mana
     } catch (error: unknown) {
       this.#logger.debug('CDP Browser.close failed during quit; falling back to ProcessManager', {
         profileId,
-        error: error instanceof Error ? error.message : String(error),
+        error: redactProxyCredentials(error instanceof Error ? error.message : String(error)),
       })
     } finally {
       if (browserSession !== undefined) {
