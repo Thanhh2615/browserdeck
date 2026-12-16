@@ -155,13 +155,17 @@ export class BrowserDeckError extends Error {
 
       const nextDetails =
         options.details !== undefined ? { ...error.details, ...options.details } : error.details
-      return new BrowserDeckError(error.code, error.message, {
+      const enriched = new BrowserDeckError(error.code, error.message, {
         profileId: nextProfileId,
         phase: nextPhase,
         retryable: nextRetryable,
         details: nextDetails,
         cause: nextCause,
       })
+      if (error.stack !== undefined) {
+        enriched.stack = error.stack
+      }
+      return enriched
     }
 
     const rawMessage = error instanceof Error ? error.message || fallbackCode : String(error)

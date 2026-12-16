@@ -170,6 +170,24 @@ describe('BrowserDeckError', () => {
     ).toBe(enriched)
   })
 
+  it('preserves original error.stack when enriching an existing BrowserDeckError', () => {
+    function originateCdpFailure(): BrowserDeckError {
+      return new BrowserDeckError('CDP_CONNECTION_FAILED', 'WebSocket closed')
+    }
+
+    const original = originateCdpFailure()
+    expect(original.stack).toContain('originateCdpFailure')
+
+    const enriched = BrowserDeckError.wrap(original, 'INTERNAL_ERROR', {
+      profileId: 'prof-99',
+      phase: 'cdp-connect',
+    })
+
+    expect(enriched).not.toBe(original)
+    expect(enriched.stack).toBe(original.stack)
+    expect(enriched.stack).toContain('originateCdpFailure')
+  })
+
   it('wraps unknown errors and plain Error instances with fallback code and redacted messages', () => {
     const nativeError = new Error('connect failed for alice:topsecret@203.0.113.10:3128')
     const wrappedError = BrowserDeckError.wrap(nativeError, 'PROXY_UNREACHABLE', {
@@ -207,6 +225,26 @@ describe('redactProxyCredentials', () => {
     expect(
       redactProxyCredentials('Proxy error: https://u:p@203.0.113.10:8443 refused connection'),
     ).toBe('Proxy error: https://***:***@203.0.113.10:8443 refused connection')
+  })
+
+  it('redacts credentials across multi-URL and Chromium multi-scheme proxy strings', () => {
+    expect(
+      redactProxyCredentials(
+        '--proxy-server=http=http://u1:p1@h1:8080;https=http://u2:p2@h2:8443',
+      ),
+    ).toBe('--proxy-server=http=http://***:***@h1:8080;https=http://***:***@h2:8443')
+
+    expect(redactProxyCredentials('http://a:b@h1:80,http://c:d@h2:80')).toBe(
+      'http://***:***@h1:80,http://***:***@h2:80',
+    )
+
+    expect(redactProxyCredentials('http://h1:80;https://u2:p2@h2:8443')).toBe(
+      'http://h1:80;https://***:***@h2:8443',
+    )
+
+    expect(redactProxyCredentials('http://h1:80;u2:p2@h2:8443')).toBe(
+      'http://h1:80;***:***@h2:8443',
+    )
   })
 
   it('redacts host:port:user:pass including colons inside password and IPv6 hosts', () => {

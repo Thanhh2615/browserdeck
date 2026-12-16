@@ -30,7 +30,7 @@ export interface ProgressEvent {
 /** Optional callback receiving structured lifecycle progress events. */
 export type ProgressCallback = (event: ProgressEvent) => void
 
-const URL_AUTHORITY_PATTERN = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\s"'`<>/?#]+)/g
+const URL_AUTHORITY_PATTERN = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\s"'`<>/?#,;]+)/g
 const NON_WHITESPACE_TOKEN_PATTERN = /[^\s"'`<>]+/g
 const HOST_PORT_PATTERN = /^(?:\[[0-9a-fA-F:]+\]|[a-zA-Z0-9.-]+):\d{1,5}$/
 const HOST_LABEL_PATTERN = /^(?:[a-zA-Z0-9-]+\.)+[a-zA-Z0-9-]+$|^[a-zA-Z][a-zA-Z0-9-]{2,}$/
@@ -38,6 +38,12 @@ const PORT_DIGITS_PATTERN = /^\d{1,5}$/
 
 function redactToken(token: string): string {
   if (token.includes('://')) {
+    if (token.includes(';') || token.includes(',')) {
+      return token
+        .split(/([,;])/)
+        .map((segment) => (segment === ';' || segment === ',' ? segment : redactToken(segment)))
+        .join('')
+    }
     return token
   }
 
